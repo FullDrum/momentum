@@ -1108,7 +1108,7 @@ function attachEvents() {
   el.querySelectorAll('[data-toggle]').forEach(b => {
     b.onclick = e => {
       e.stopPropagation();
-      pushUndo();
+      // Expanding a branch changes the view, not the task edit history.
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
       render(true);
@@ -1122,7 +1122,6 @@ function attachEvents() {
   el.querySelectorAll('.mobile-toggle').forEach(function(b) {
     b.onclick = function(e) {
       e.stopPropagation();
-      pushUndo();
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
       render(true);
@@ -3018,7 +3017,7 @@ function claimOwnership() {
 }
 
 function zoomInto(id) {
-  pushUndo();
+  pushNav();
   zoomedId = id;
   updateZoomCrumb();
   render();

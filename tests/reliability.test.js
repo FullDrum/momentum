@@ -223,6 +223,41 @@ test('undo during a failed or successful save cannot lose the restored state', a
   }
 });
 
+for (const timing of ['during', 'after']) {
+  test(`Today branch Undo ${timing} its save persists every original date across reload`, async () => {
+    const a = app(); a.login();
+    const before = [
+      { id: 'p', name: 'Synthetic parent', parentId: null, date: '2026-09-20 08:00:00' },
+      { id: 'c', name: 'Synthetic child', parentId: 'p', date: '2026-09-21 09:00:00' },
+      { id: 'g', name: 'Synthetic grandchild', parentId: 'c', date: '2026-09-18 10:00:00' },
+      { id: 's', name: 'Sibling', parentId: null, date: '2026-09-23 11:00:00' }
+    ];
+    let server = structuredClone(before);
+    a.c.nodes = structuredClone(before);
+    const first = deferred();
+    let calls = 0;
+    a.c.gsr = async (fn, batch) => {
+      assert.equal(fn, 'batchOps');
+      const sent = JSON.parse(JSON.stringify(batch));
+      if (++calls === 1) await first.promise;
+      server = server.map(n => sent.saves.find(x => x.id === n.id) || n);
+      return ack(sent.saves.map(n => n.id), sent.deletes);
+    };
+    a.c.pushUndo(); a.c.setTaskToday(a.c.nodes[0]);
+    const saving = a.c.flushBatch();
+    if (timing === 'during') a.c.undo();
+    first.resolve(); await saving;
+    if (timing === 'after') a.c.undo();
+    await a.c.flushBatch();
+    assert.deepEqual(server, before, 'server receives the original date for every descendant');
+    assert.equal(a.c.queueIsEmpty(), true);
+    const reloaded = app(a.storage); reloaded.login();
+    reloaded.c.gsr = fn => Promise.resolve(fn === 'getInitialData' ? { nodes: structuredClone(server) } : []);
+    await reloaded.c.fetchAll(false);
+    assert.deepEqual(Array.from(reloaded.c.nodes, n => ({ id: n.id, name: n.name, parentId: n.parentId, date: n.date })), before);
+  });
+}
+
 test('undo restores an in-flight deletion and redo retains the deletion', async () => {
   const a = app(); a.login(); const request = deferred(); a.c.gsr = () => request.promise;
   a.c.nodes = [{ id: 'a', name: 'Restore me' }]; a.c.pushUndo();

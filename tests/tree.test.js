@@ -166,6 +166,43 @@ test('Today on a child moves its descendants, preserving parent and siblings', (
   assert.deepEqual(Array.from(c.visibleList(), r => [r.node.id, r.depth]), [['c', 0], ['g', 1]]);
 });
 
+for (const control of ['desktop collapse', 'mobile collapse', 'zoom']) {
+  test(`one Undo restores every branch date after Today and ${control}; view changes preserve Redo`, () => {
+    const c = app();
+    c.activeTab = 'tree';
+    c.nodes = [
+      node('p', 'Synthetic parent', null, '2026-09-20 08:00:00'),
+      node('c', 'Synthetic child', 'p', '2026-09-21 09:00:00'),
+      node('g', 'Synthetic grandchild', 'c', '2026-09-18 10:00:00'),
+      node('s', 'Unrelated sibling', null, '2026-09-23 11:00:00')
+    ];
+    const before = JSON.stringify(c.nodes);
+    const button = { dataset: { toggle: 'p' } };
+    const tree = { querySelectorAll(selector) {
+      if (control === 'desktop collapse' && selector === '[data-toggle]') return [button];
+      if (control === 'mobile collapse' && (selector === '[data-toggle]' || selector === '.mobile-toggle')) return [button];
+      return [];
+    } };
+    c.document.getElementById = id => id === 'treeEl' ? tree : null;
+    c._origAttachEvents();
+    const changeView = () => control === 'zoom' ? c.zoomInto('p') : button.onclick({ stopPropagation() {} });
+    c.pushUndo();
+    c.setTaskToday(c.nodes[0]);
+    const scheduled = JSON.stringify(c.nodes);
+    changeView();
+    c.undo();
+    assert.equal(JSON.stringify(c.nodes), before, 'a single Undo restores original dates, IDs and hierarchy');
+    for (const id of ['p', 'c', 'g']) {
+      assert.equal(c.queueState.saves[id].date, JSON.parse(before).find(n => n.id === id).date, 'restored date is queued for persistence');
+    }
+    changeView();
+    c.redo();
+    assert.equal(JSON.stringify(c.nodes), scheduled, 'view-only actions must not erase Redo');
+    c.undo();
+    assert.equal(JSON.stringify(c.nodes), before, 'Undo after Redo restores the whole branch again');
+  });
+}
+
 test('setTaskToday cascades today date to the whole subtree', () => {
   const c = app();
   c.nodes = [

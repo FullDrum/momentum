@@ -12,6 +12,16 @@ Published and browser-verified on 2026-12-06: https://momentum-next-staging-niki
 
 The Windows EPERM root cause was Node output-pipe creation, not Git execution or repository access. A workspace-local process-output adapter ran the unchanged Sites helper using temporary output files; credentials stayed in memory/stdin, the temporary files were removed, and permissions were unchanged. The adapter is operational tooling only and is not shipped to the Site. The existing owner-private audience, database binding and environment revision 4 were preserved.
 
+## Undo after scheduling a branch
+
+Follow-up verified on 2026-12-07: expanding or collapsing a branch previously pushed a full task snapshot onto the edit history. After Schedule today and an expansion, the first Undo restored the view-only snapshot, leaving the new dates intact. Zoom-in had the same problem and could also clear Redo.
+
+Desktop/mobile collapse controls now leave edit history untouched. Zoom-in uses navigation history. One Undo restores the original dates of the entire scheduled branch; view changes do not consume Undo or clear Redo. The existing deep snapshots and restore queue remain unchanged.
+
+Three new UI-handler regressions failed before this fix and pass after it. Two additional lifecycle tests verify original parent/child/grandchild dates on the simulated server and after reload, both when Undo occurs during a pending save and after its acknowledgement. The complete suite passes 163 tests.
+
+Published private staging build qa-d6966a2b685b (hosting commit 0ef8949fa639a706642333e35fb33d9698feaf70) passed browser acceptance: mixed dates on three levels, Schedule today on the ancestor, collapse/reopen, one Undo restoring the original dates, collapse/reopen without clearing Redo, Redo scheduling the branch again, another Undo, and page reload preserving the restored dates and parent links. All Tasks groups also reflected the restored dates. Production was not changed.
+
 ## Release preparation
 
 This PR is stacked on feature/private-qa-feedback, the source of the current staging feature set. After that prerequisite is integrated, retarget to dev/voice-capture-structure-milestone. Do not merge the feature stack wholesale to production for this fix.
