@@ -745,14 +745,18 @@ function visibleList() {
     tasks.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }
 
-  // Expand each matched task with its children in tree order.
-  // Children already in the task set only appear under their parent (deduped).
+  // Date views nest matched tasks only within their own date group.
+  // A different-date child becomes a view root; its parentId is unchanged.
   var taskSet = new Set(tasks.map(n => n.id));
   var seen = new Set();
 
   function visibleChild(c, parent) {
     // Watched rows form a separate list in Today and All Tasks.
-    if ((activeTab === 'all' || activeTab === 'today') && c.watching !== parent.watching) return false;
+    if (activeTab === 'all' || activeTab === 'today') {
+      if (!taskSet.has(c.id) || !taskSet.has(parent.id)) return false;
+      if (!!c.watching !== !!parent.watching) return false;
+      if (!c.watching && (c.date || '').slice(0, 10) !== (parent.date || '').slice(0, 10)) return false;
+    }
     return !c.isSection && ((c.name && c.name.trim()) || c.id === focusId) && doneFilter(c);
   }
 
@@ -783,8 +787,7 @@ function visibleList() {
   var expanded = [];
   tasks.forEach(function(n) {
     if (seen.has(n.id)) return; // already rendered as a child
-    // A matched descendant stays inside its matched ancestor's block, even
-    // when the ancestor is collapsed or an intermediate child has another date.
+    // Collapse applies only inside the same visible date/Watching block.
     if (belongsUnderMatchedAncestor(n)) return;
     expanded = expanded.concat(expandNode(n, 0));
   });
@@ -827,23 +830,22 @@ function render(preserveScroll) {
   }
 
   if (activeTab === 'all' || activeTab === 'assigned') {
-    // Group by date using only depth-0 (root) nodes for section headers.
-    // Children (depth > 0) are rendered immediately after their parent,
-    // not in a separate date group.
+    // All Tasks uses each task's own date. Assigned keeps its tree blocks.
     var groups = []; // [{key, items:[{node,depth,flat}]}]
     var keyOrder = [];
     var keyMap = {};
+    var currentGroup;
     list.forEach(function(item) {
-      if (item.depth === 0) {
+      if (activeTab === 'all' || item.depth === 0) {
         var k = activeTab === 'all' && item.node.watching
           ? 'watching'
           : item.node.date ? item.node.date.slice(0, 10) : 'undated';
         if (!keyMap[k]) { keyMap[k] = []; keyOrder.push(k); }
         keyMap[k].push(item);
+        currentGroup = k;
       } else {
         // Attach to whichever group was last opened
-        var lastKey = keyOrder[keyOrder.length - 1];
-        if (lastKey) keyMap[lastKey].push(item);
+        if (currentGroup) keyMap[currentGroup].push(item);
       }
     });
     keyOrder.sort(function(a, b) {
@@ -1093,7 +1095,7 @@ function attachEvents() {
   el.querySelectorAll('[data-toggle]').forEach(b => {
     b.onclick = e => {
       e.stopPropagation();
-      pushUndo();
+      // Expanding a branch changes the view, not the task edit history.
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
       render(true);
@@ -1107,7 +1109,6 @@ function attachEvents() {
   el.querySelectorAll('.mobile-toggle').forEach(function(b) {
     b.onclick = function(e) {
       e.stopPropagation();
-      pushUndo();
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
       render(true);
@@ -1633,9 +1634,7 @@ function handleKey(e, inp) {
       }
     }
     if (!target) return;
-    // Align the child's date to its new parent so they stay in the same date
-    // group (rather than blocking an indent when the dates differ).
-    if (activeTab === 'today' || activeTab === 'all') cur.date = target.date;
+    // Changing hierarchy preserves the task's own work-list date.
     cur.parentId = target.id;
     mlog('[MOM] tab-indent', id, '->', target.id, 'activeElement=', document.activeElement && document.activeElement.id);
     collapsed[target.id] = false; saveCollapsed();
@@ -2998,7 +2997,7 @@ function claimOwnership() {
 }
 
 function zoomInto(id) {
-  pushUndo();
+  pushNav();
   zoomedId = id;
   updateZoomCrumb();
   render();

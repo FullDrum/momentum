@@ -28,6 +28,7 @@ function app() {
     Event: function(type) { return { type: type, bubbles: false }; }
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8'), context);
+  context.renderActual = context.render;
   context.render = () => {};
   context.showStatusBanner = () => {};
   context.updateQueueBanner = () => {};
@@ -55,11 +56,11 @@ test('All Tasks nests same-date children under their parent and separates differ
   const depth = id => rows.find(r => r.id === id).depth;
   assert.equal(depth('p'), 0);
   assert.equal(depth('c1'), 1, 'child nests under parent');
-  assert.equal(depth('c2'), 1, 'differently-dated child still nests under its parent');
+  assert.equal(depth('c2'), 0, 'different-date child starts its own date block');
   assert.equal(ids.indexOf('c1'), ids.indexOf('p') + 1, 'child is adjacent to parent');
 });
 
-test('Today shows the whole subtree regardless of child date', () => {
+test('Today excludes a future child of a today parent', () => {
   const c = app();
   c.activeTab = 'today';
   c.hideDone = false;
@@ -72,7 +73,7 @@ test('Today shows the whole subtree regardless of child date', () => {
   ];
   const ids = Array.from(c.visibleList(), r => r.node.id);
   assert.ok(ids.includes('p') && ids.includes('c1'), 'today parent and same-date child appear');
-  assert.ok(ids.includes('c2'), 'non-today child still appears under its parent');
+  assert.ok(!ids.includes('c2'), 'future child stays outside Today');
 });
 
 for (const view of ['today', 'all']) {
@@ -83,7 +84,7 @@ for (const view of ['today', 'all']) {
     c.collapsed = {};
     c.nodes = [
       node('p', 'Parent', null, '2026-09-19 10:00:00'),
-      node('c', 'Child on another day', 'p', '2026-09-20 10:00:00'),
+      node('c', 'Child on same day', 'p', '2026-09-19 10:00:00'),
       node('g', 'Grandchild today', 'c', '2026-09-19 11:00:00')
     ];
     const ids = () => Array.from(c.visibleList(), r => r.node.id);
@@ -113,6 +114,95 @@ test('a watched child stays in its own list when an active parent is collapsed',
     [{ id: 'p', depth: 0 }, { id: 'w', depth: 0 }]);
 });
 
+for (const [parentDay, childDay] of [['2026-09-19', '2026-09-20'], ['2026-09-20', '2026-09-19']]) {
+  test(`independent dates: parent ${parentDay}, child ${childDay}, including collapse and reload`, () => {
+    const c = app();
+    c.nodes = [node('p', 'Synthetic parent', null, parentDay), node('c', 'Synthetic child', 'p', childDay)];
+    c.nodes = c.normalizeNodes(c.nodes);
+    const saved = JSON.stringify(c.nodes);
+    for (const collapsed of [{}, { p: true }]) {
+      c.collapsed = collapsed;
+      c.activeTab = 'today';
+      assert.deepEqual(Array.from(c.visibleList(), r => [r.node.id, r.depth]), [[parentDay === '2026-09-19' ? 'p' : 'c', 0]]);
+      c.activeTab = 'all';
+      assert.deepEqual(Array.from(c.visibleList(), r => [r.node.id, r.depth]), [['p', 0], ['c', 0]]);
+      assert.equal(c.visibleList()[0].hasVisibleChildren, false);
+      assert.equal(JSON.stringify(c.nodes), saved, 'projection must not mutate dates or hierarchy');
+      c.nodes = c.normalizeNodes(JSON.parse(saved));
+    }
+    assert.equal(c.breadcrumb('c'), 'Synthetic parent');
+    c.activeTab = 'tree'; c.collapsed = {};
+    assert.deepEqual(Array.from(c.visibleList(), r => [r.node.id, r.depth]), [['p', 0], ['c', 1]]);
+  });
+}
+
+test('today grandchild escapes a different-date intermediate parent, even when ancestors are collapsed', () => {
+  const c = app();
+  c.nodes = [node('p', 'Parent', null, '2026-09-19'), node('c', 'Future child', 'p', '2026-09-20'), node('g', 'Today grandchild', 'c', '2026-09-19')];
+  c.activeTab = 'today'; c.collapsed = { p: true, c: true };
+  assert.deepEqual(Array.from(c.visibleList(), r => [r.node.id, r.depth]), [['p', 0], ['g', 0]]);
+});
+
+test('All Tasks renders each row in its own group when dates repeat in tree order', () => {
+  const c = app();
+  c.activeTab = 'all'; c.collapsed = {}; c.hideDone = false;
+  c.nodes = [node('p', 'Parent today', null, '2026-09-19'), node('c', 'Future child', 'p', '2026-09-20'), node('q', 'Future parent', null, '2026-09-20'), node('r', 'Today child', 'q', '2026-09-19'), node('s', 'Today grandchild', 'r', '2026-09-19')];
+  const tree = { setAttribute() {}, scrollTop: 0, innerHTML: '' };
+  c.document.getElementById = id => id === 'treeEl' ? tree : null;
+  c.rowHTML = n => `<task id="${n.id}"></task>`;
+  c.attachEvents = c.attachDragEvents = c.updateZoomCrumb = () => {};
+  c.renderActual();
+  const groups = tree.innerHTML.split('<div class="section-label">').slice(1);
+  assert.equal(groups.length, 2);
+  assert.deepEqual(groups.map(g => Array.from(g.matchAll(/<task id="([^"]+)"/g), m => m[1])), [['p', 'r', 's'], ['c', 'q']]);
+});
+
+test('Today on a child moves its descendants, preserving parent and siblings', () => {
+  const c = app();
+  c.nodes = [node('p', 'Parent', null, '2026-09-20'), node('c', 'Child', 'p', '2026-09-21'), node('g', 'Grandchild', 'c', '2026-09-22'), node('s', 'Sibling', 'p', '2026-09-23')];
+  c.setTaskToday(c.nodes[1]);
+  assert.deepEqual(c.nodes.map(n => n.date.slice(0, 10)), ['2026-09-20', '2026-09-19', '2026-09-19', '2026-09-23']);
+  c.activeTab = 'today';
+  assert.deepEqual(Array.from(c.visibleList(), r => [r.node.id, r.depth]), [['c', 0], ['g', 1]]);
+});
+
+for (const control of ['desktop collapse', 'mobile collapse', 'zoom']) {
+  test(`one Undo restores every branch date after Today and ${control}; view changes preserve Redo`, () => {
+    const c = app();
+    c.activeTab = 'tree';
+    c.nodes = [
+      node('p', 'Synthetic parent', null, '2026-09-20 08:00:00'),
+      node('c', 'Synthetic child', 'p', '2026-09-21 09:00:00'),
+      node('g', 'Synthetic grandchild', 'c', '2026-09-18 10:00:00'),
+      node('s', 'Unrelated sibling', null, '2026-09-23 11:00:00')
+    ];
+    const before = JSON.stringify(c.nodes);
+    const button = { dataset: { toggle: 'p' } };
+    const tree = { querySelectorAll(selector) {
+      if (control === 'desktop collapse' && selector === '[data-toggle]') return [button];
+      if (control === 'mobile collapse' && (selector === '[data-toggle]' || selector === '.mobile-toggle')) return [button];
+      return [];
+    } };
+    c.document.getElementById = id => id === 'treeEl' ? tree : null;
+    c._origAttachEvents();
+    const changeView = () => control === 'zoom' ? c.zoomInto('p') : button.onclick({ stopPropagation() {} });
+    c.pushUndo();
+    c.setTaskToday(c.nodes[0]);
+    const scheduled = JSON.stringify(c.nodes);
+    changeView();
+    c.undo();
+    assert.equal(JSON.stringify(c.nodes), before, 'a single Undo restores original dates, IDs and hierarchy');
+    for (const id of ['p', 'c', 'g']) {
+      assert.equal(c.queueState.saves[id].date, JSON.parse(before).find(n => n.id === id).date, 'restored date is queued for persistence');
+    }
+    changeView();
+    c.redo();
+    assert.equal(JSON.stringify(c.nodes), scheduled, 'view-only actions must not erase Redo');
+    c.undo();
+    assert.equal(JSON.stringify(c.nodes), before, 'Undo after Redo restores the whole branch again');
+  });
+}
+
 test('setTaskToday cascades today date to the whole subtree', () => {
   const c = app();
   c.nodes = [
@@ -133,10 +223,10 @@ test('structure: set-to-today cascade is wired', () => {
   assert.match(src, /setTaskToday\(/);
 });
 
-test('structure: Tab indent is enabled in Today/All Tasks and aligns the child date', () => {
+test('structure: Tab indent is enabled without changing the child date', () => {
   const src = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
   assert.doesNotMatch(src, /inp\.dataset\.flat === 'true'\) return/, 'flat-view Tab guard is removed');
-  assert.match(src, /cur\.date = target\.date/, 'indent aligns the child date to the parent');
+  assert.doesNotMatch(src, /cur\.date = target\.date/, 'indent preserves the child date');
 });
 
 test('structure: service worker auto-activates on install', () => {
@@ -347,7 +437,7 @@ test('workflow: Tab-indent a task, then Enter creates a sibling in that parent',
   assert.equal(c.focusId, nn.id, 'new node is focused');
 });
 
-test('Tab indents an empty node and aligns its date to the parent', () => {
+test('Tab indents an empty node while preserving its date', () => {
   const c = app();
   c.activeTab = 'all';
   c.hideDone = false;
@@ -363,7 +453,7 @@ test('Tab indents an empty node and aligns its date to the parent', () => {
   );
   const e = c.nodes.find(n => n.id === 'e');
   assert.equal(e.parentId, 'p', 'empty node indented under the parent');
-  assert.equal(e.date.slice(0, 10), '2026-09-19', 'child date aligned to the parent');
+  assert.equal(e.date.slice(0, 10), '2026-09-20', 'child date is preserved');
 });
 
 test('Enter on an older child aligns the new sibling to the parent date', () => {
