@@ -1,4 +1,4 @@
-const CACHE_NAME = 'momentum-v44';
+const CACHE_NAME = 'momentum-v45';
 const APP_ASSETS = [
   './',
   './index.html',

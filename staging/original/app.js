@@ -688,12 +688,21 @@ function ancestors(id) {
 function breadcrumb(id) { return ancestors(id).map(n => n.name || '…').join(' › '); }
 // Set a task (and its whole subtree) to today so the group moves together. Call
 // pushUndo() before invoking; the caller renders.
-function setTaskToday(n) {
-  var t = localDateTime();
+function setTaskBranchDate(n, date) {
   [n.id].concat(descendants(n.id)).forEach(function(id) {
     var x = nodes.find(function(xx) { return xx.id === id; });
-    if (x) { x.date = t; scheduleSave(x); }
+    if (x) { x.date = date; scheduleSave(x); }
   });
+}
+function setTaskToday(n) {
+  setTaskBranchDate(n, localDateTime());
+}
+// Removing Today mirrors scheduling Today: move the selected branch together.
+// Call pushUndo() before invoking; the caller renders.
+function removeTaskFromToday(n) {
+  var yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  setTaskBranchDate(n, MomentumCore.localDay(yesterday) + ' 00:00:00');
 }
 function flattenVisible(pid, depth) {
   return children(pid).flatMap(n => {
@@ -1262,14 +1271,7 @@ function attachEvents() {
       if (!n || n.isSection) return;
       pushUndo();
       if (n.date && n.date.slice(0,10) === TODAY) {
-        // Demote: set to yesterday so it leaves the Today tab but keeps a date.
-        // (Single node only — demote does not cascade.)
-        var yest = new Date();
-        yest.setDate(yest.getDate() - 1);
-        n.date = yest.getFullYear() + '-' +
-          String(yest.getMonth()+1).padStart(2,'0') + '-' +
-          String(yest.getDate()).padStart(2,'0') + ' 00:00:00';
-        scheduleSave(n);
+        removeTaskFromToday(n);
       } else {
         setTaskToday(n);
       }
@@ -1705,13 +1707,7 @@ function handleKey(e, inp) {
       pushUndo();
       cur.name = inp.value.trim() || cur.name;
       if (cur.date && cur.date.slice(0, 10) === TODAY) {
-        // Already today — demote to yesterday (single node)
-        var yest = new Date();
-        yest.setDate(yest.getDate() - 1);
-        cur.date = yest.getFullYear() + '-' +
-          String(yest.getMonth()+1).padStart(2,'0') + '-' +
-          String(yest.getDate()).padStart(2,'0') + ' 00:00:00';
-        scheduleSave(cur);
+        removeTaskFromToday(cur);
       } else {
         setTaskToday(cur);
       }
@@ -4651,6 +4647,7 @@ document.addEventListener('keydown', function(e) {
 
   // Ctrl+Shift+X: toggle today on focused node
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'X' || e.key === 'x')) {
+    if (e.defaultPrevented) return; // The task editor already handled this shortcut.
     e.preventDefault();
     var focusedNode = nodes.find(function(n) { return n.id === focusId; });
     if (focusedNode && !focusedNode.isSection) {
@@ -4658,12 +4655,7 @@ document.addEventListener('keydown', function(e) {
       var inp2 = focusId ? document.getElementById('inp_' + focusId) : null;
       if (inp2 && inp2.value.trim()) focusedNode.name = inp2.value.trim();
       if (focusedNode.date && focusedNode.date.slice(0, 10) === TODAY) {
-        var yest2 = new Date();
-        yest2.setDate(yest2.getDate() - 1);
-        focusedNode.date = yest2.getFullYear() + '-' +
-          String(yest2.getMonth()+1).padStart(2,'0') + '-' +
-          String(yest2.getDate()).padStart(2,'0') + ' 00:00:00';
-        scheduleSave(focusedNode);
+        removeTaskFromToday(focusedNode);
       } else {
         setTaskToday(focusedNode);
       }
