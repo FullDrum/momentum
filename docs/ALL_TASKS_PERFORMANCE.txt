@@ -1,0 +1,52 @@
+All Tasks rendering performance — 7 December 2026
+
+Scope: development / private staging only. Based on PR #13 head 7f46c31.
+
+Cause
+The initial attachment pass wrote textarea height and read scrollHeight for
+every hidden editor. Mobile styling then alternated style/class writes and
+scrollHeight/clientHeight reads for each row. Those reads synchronously force
+layout across a large tree. Redundant temporary font sizes were overwritten
+later in the same call. Date-row HTML also rescanned all nodes for children
+even though visibleList had already provided the required child information.
+
+Change
+- Size an editor when activated/edited, not when hidden during list rebuild.
+- Apply final mobile sizes, then read every truncation height, then update
+  disclosure classes. Index disclosure buttons once rather than querying the
+  entire tree once per row. Preserve expanded controls.
+- Reuse visible-child information when rendering date-view rows.
+- No task/date/Undo/Redo logic, persistence or API changes.
+
+Reproduction
+node scripts/performance-preview.cjs /absolute/path/to/baseline-app.js
+Open http://127.0.0.1:8767/before and /after, reload at 447 x 665, click All tasks.
+The local-only harness builds 1800 synthetic tasks, blocks external connections
+with CSP and replaces persistence. It never loads account records. The page
+prints render timing and per-stage timing, using the actual app functions.
+Do not deploy the preview server or its runtime overrides.
+
+Observed single-run measurements on the same browser/fixture (milliseconds):
+                         Before       After
+render                    16045        2014
+visibleList                 248         172
+rowHTML total               438         168
+attachEvents               2614          98
+applyMobileStyles         12196        1265
+two animation frames      21856        8461
+
+These are diagnostic samples, not universal latency guarantees or medians.
+The initial profile omitted mobile-viewport.js on both sides; the checked-in
+harness includes it for editor behavior checks. No server requests occur.
+The large DOM still incurs significant layout/paint/accessibility overhead;
+this patch removes repeated forced layout, it does not virtualize the list.
+
+Validation
+175 Node tests passed. New tests check read-before-write ordering on 1800 rows,
+expanded disclosure preservation, no hidden editor measurement and sizing on
+activation, and no repeated child scan for date rows. Existing date filtering,
+whole-branch Today/removal, Undo/Redo and persistence regressions pass.
+Local browser: two different-date directions, disclosure expansion and editor
+activation checked. A long editor's initial clientHeight/scrollHeight mismatch
+(290/317px) was identical before and after; this pre-existing behavior is not
+changed by the performance patch.

@@ -44,6 +44,45 @@ function node(id, name, parentId, date) {
   return { id, name, parentId, isSection: false, done: false, date, order: 1 };
 }
 
+test('mobile truncation measures every row before writing any button classes', () => {
+  const c = app(), events = [], states = new Map();
+  const displays = Array.from({length: 1800}, (_, i) => ({
+    dataset: {disp: String(i)}, classList: {contains() { return i === 2; }},
+    get scrollHeight() { events.push('read'); return i % 2 ? 40 : 100; },
+    get clientHeight() { events.push('read'); return 40; }
+  }));
+  const buttons = displays.map(el => ({dataset: {showmore: el.dataset.disp},
+    classList: {toggle(name, needed) { events.push('write'); states.set(el.dataset.disp, needed); }}
+  }));
+  c.updateMobileShowMore({querySelectorAll(selector) { return selector === '[data-showmore]' ? buttons : displays; }});
+  const firstWrite = events.indexOf('write');
+  assert.equal(firstWrite, 1799 * 2);
+  assert.ok(events.slice(firstWrite).every(x => x === 'write'), 'no layout reads after writes');
+  assert.equal(states.get('0'), true);
+  assert.equal(states.get('1'), false);
+  assert.equal(states.has('2'), false, 'expanded text keeps its collapse control');
+});
+
+test('attaching handlers never measures hidden editors; activation still sizes the editor', () => {
+  const c = app(); let reads = 0;
+  const input = {style: {}, addEventListener() {}, classList: {add() {}}, focus() {},
+    get scrollHeight() { reads++; return 144; }
+  };
+  c.document.getElementById = () => ({querySelectorAll(selector) { return selector === '.node-input' ? [input] : []; }});
+  c.attachEvents();
+  assert.equal(reads, 0);
+  c.switchToEdit(input, {style: {}});
+  assert.equal(reads, 1);
+  assert.equal(input.style.height, '144px');
+});
+
+test('flat row rendering reuses visible-child information without rescanning children', () => {
+  const c = app();
+  c.activeTab = 'all';
+  c.children = () => { throw new Error('unnecessary full task scan'); };
+  assert.match(c.rowHTML(node('p', 'Synthetic parent', null, c.TODAY), 0, true, true), /data-toggle="p"/);
+});
+
 test('All Tasks nests same-date children under their parent and separates different-date ones', () => {
   const c = app();
   c.activeTab = 'all';

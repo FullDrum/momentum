@@ -1040,7 +1040,8 @@ function switchToDisplay(inp, displayEl) {
 }
 
 function rowHTML(n, depth, flat = false, hasVisibleChildren = false) {
-  var ch = children(n.id);
+  // Date views already calculated their visible children in visibleList().
+  var ch = flat ? [] : children(n.id);
   var indentPx = 8 + depth * 22;
   // Build vertical indent guide lines — one per ancestor level
   // Each line sits at the toggle x-position for that depth: 8 + d*22 + 10px (center of toggle)
@@ -1329,9 +1330,8 @@ function attachEvents() {
   });
 
   el.querySelectorAll('.node-input').forEach(inp => {
-    // Auto-resize textarea height to fit content
-    inp.style.height = 'auto';
-    inp.style.height = inp.scrollHeight + 'px';
+    // Editors are hidden until activated. switchToEdit/onfocus measure the
+    // active editor; measuring every hidden textarea forces repeated layouts.
     inp.addEventListener('input', function() {
       inp.style.height = 'auto';
       inp.style.height = inp.scrollHeight + 'px';
@@ -4108,6 +4108,25 @@ function redo() {
 // Mobile detection and layout — applied directly via inline styles to bypass iframe CSS issues
 var isMobile = false;
 
+function updateMobileShowMore(treeEl) {
+  var buttons = new Map();
+  treeEl.querySelectorAll('[data-showmore]').forEach(function(btn) {
+    buttons.set(btn.dataset.showmore, btn);
+  });
+  var updates = [];
+  // Read every height before changing any button class. Interleaving writes
+  // with these reads forces a full layout for each row in a large list.
+  treeEl.querySelectorAll('.node-display').forEach(function(el) {
+    var btn = buttons.get(el.dataset.disp);
+    if (btn && !el.classList.contains('expanded')) {
+      updates.push({ button: btn, needed: el.scrollHeight > el.clientHeight + 2 });
+    }
+  });
+  updates.forEach(function(update) {
+    update.button.classList.toggle('needed', update.needed);
+  });
+}
+
 function applyMobileStyles() {
   // Apply is-mobile class for CSS rules
   [document.documentElement, document.body].forEach(function(el) {
@@ -4175,37 +4194,12 @@ function applyMobileStyles() {
     // Apply font sizes directly to all node text elements
     // (CSS class may lose specificity battle inside Apps Script iframe)
     if (treeEl) {
-      treeEl.querySelectorAll('.node-display').forEach(function(el) {
-        el.style.fontSize = el.classList.contains('is-section') ? '40px' : '36px';
-        el.style.padding = '18px 4px 18px 2px';
-        el.style.lineHeight = '1.5';
-      });
-      treeEl.querySelectorAll('.node-input').forEach(function(el) {
-        el.style.fontSize = el.classList.contains('is-section') ? '40px' : '36px';
-        el.style.padding = '18px 4px 18px 2px';
-        el.style.lineHeight = '1.5';
-      });
-      treeEl.querySelectorAll('.node-row').forEach(function(el) {
-        el.style.minHeight = '80px';
-      });
       treeEl.querySelectorAll('.node-row').forEach(function(el) {
         el.style.alignItems = 'center'; el.style.minHeight = '44px';
       });
       treeEl.querySelectorAll('.node-display').forEach(function(el) {
         el.style.fontSize = el.classList.contains('is-section') ? '18px' : '17px';
         el.style.padding = '9px 4px'; el.style.lineHeight = '1.6'; el.style.alignSelf = 'center';
-        // Show/hide the expand button based on whether text is clamped
-        var id = el.dataset.disp;
-        var btn = id ? treeEl.querySelector('[data-showmore="' + id + '"]') : null;
-        if (btn) {
-          // Check if text is actually truncated (scrollHeight > clientHeight)
-          var isExpanded = el.classList.contains('expanded');
-          if (!isExpanded && el.scrollHeight > el.clientHeight + 2) {
-            btn.classList.add('needed');
-          } else if (!isExpanded) {
-            btn.classList.remove('needed');
-          }
-        }
       });
       treeEl.querySelectorAll('.node-input').forEach(function(el) {
         el.style.fontSize = el.classList.contains('is-section') ? '18px' : '17px';
@@ -4235,6 +4229,8 @@ function applyMobileStyles() {
         el.style.fontSize = '13px'; el.style.padding = '3px 8px';
         el.style.marginTop = '0'; el.style.alignSelf = 'center';
       });
+      // Measure using the final text, checkbox and badge sizes, then write.
+      updateMobileShowMore(treeEl);
     }
   } else {
     // Reset to desktop
