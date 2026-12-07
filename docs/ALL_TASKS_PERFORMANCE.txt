@@ -50,3 +50,37 @@ Local browser: two different-date directions, disclosure expansion and editor
 activation checked. A long editor's initial clientHeight/scrollHeight mismatch
 (290/317px) was identical before and after; this pre-existing behavior is not
 changed by the performance patch.
+
+Follow-up — 8 December 2026 (baseline: PR #15 c72071c)
+
+Residual work was offscreen row layout/paint, mobile text measurement, and
+repeated parent/child scans in visibleList. All Tasks with 200+ visible tasks
+now uses content-visibility:auto and remembered intrinsic heights. The complete
+DOM remains available to search, keyboard focus and existing task handlers.
+Mobile disclosure measurements are restricted to rows within 300px of the
+scroll viewport, batched before class writes. Intersection/resize observers
+are replaced on rerender and released on search, empty views and desktop mode.
+Older browsers retain the eager path. View-local parent/child maps replace
+repeated scans and list concatenation; no caches survive task mutations.
+
+Three paired local runs, 1800 synthetic tasks, 447 x 665, same harness including
+mobile-viewport.js; milliseconds (baseline -> follow-up):
+  render:     981/1769/988 -> 508/365/313 (median 988 -> 365)
+  two frames: 3598/4505/3071 -> 830/765/766 (median 3598 -> 766)
+The two-frame metric is elapsed time to two requestAnimationFrame callbacks,
+not a formal interaction-to-next-paint metric or a real-phone guarantee.
+At 1280 x 720, a single sample was 4234 -> 703ms to two frames.
+
+177 Node tests pass. Added coverage for lazy measurement of 1800 rows, scrolling
+into a late row, width changes, stale callback rejection/disconnect, and fresh
+indexes after hierarchy mutations. Existing date/branch/Undo/Redo tests pass.
+Local browser verified long-text expand/collapse at top and end, scrolling to
+task 1799, editing task 1798, search finding task 1799, separate-date Today
+selection and whole-branch removal/Undo/Redo. All three branch dates moved to
+yesterday and depths stayed 0/1/2. Search clears deferred rendering correctly.
+
+Limits: all DOM nodes and handlers are still created on a rebuild. Very large
+lists can still cost time and memory. Unvisited row heights are estimated, so
+the scrollbar may adjust while scrolling. Native find, assistive technology,
+drag/drop across distant rows and physical iOS/Android devices need wider QA.
+Background reading: https://web.dev/articles/content-visibility

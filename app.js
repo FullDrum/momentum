@@ -762,6 +762,15 @@ function visibleList() {
   // A different-date child becomes a view root; its parentId is unchanged.
   var taskSet = new Set(tasks.map(n => n.id));
   var seen = new Set();
+  // Build once per view; parent/child lookups must not scan the entire list
+  // for every row. These maps never outlive the current nodes snapshot.
+  var byId = new Map(), byParent = new Map();
+  nodes.forEach(function(n) {
+    byId.set(n.id, n);
+    var siblings = byParent.get(n.parentId);
+    if (!siblings) byParent.set(n.parentId, siblings = []);
+    siblings.push(n);
+  });
 
   function visibleChild(c, parent) {
     // Watched rows form a separate list in Today and All Tasks.
@@ -775,26 +784,25 @@ function visibleList() {
 
   function belongsUnderMatchedAncestor(n) {
     var child = n;
-    var parent = n.parentId ? nodes.find(function(x) { return x.id === n.parentId; }) : null;
+    var parent = n.parentId ? byId.get(n.parentId) : null;
     while (parent && visibleChild(child, parent)) {
       if (taskSet.has(parent.id)) return true;
       child = parent;
-      parent = parent.parentId ? nodes.find(function(x) { return x.id === parent.parentId; }) : null;
+      parent = parent.parentId ? byId.get(parent.parentId) : null;
     }
     return false;
   }
 
   function expandNode(n, depth) {
-    if (seen.has(n.id)) return [];
+    if (seen.has(n.id)) return;
     seen.add(n.id);
-    var visibleChildren = children(n.id).filter(function(c) { return visibleChild(c, n); });
-    var result = [{ node: n, depth: depth, flat: true, hasVisibleChildren: visibleChildren.length > 0 }];
+    var visibleChildren = (byParent.get(n.id) || []).filter(function(c) { return visibleChild(c, n); });
+    expanded.push({ node: n, depth: depth, flat: true, hasVisibleChildren: visibleChildren.length > 0 });
     if ((activeTab !== 'today' && activeTab !== 'all') || !collapsed[n.id]) {
       visibleChildren.forEach(function(c) {
-        result = result.concat(expandNode(c, depth + 1));
+        expandNode(c, depth + 1);
       });
     }
-    return result;
   }
 
   var expanded = [];
@@ -802,7 +810,7 @@ function visibleList() {
     if (seen.has(n.id)) return; // already rendered as a child
     // Collapse applies only inside the same visible date/Watching block.
     if (belongsUnderMatchedAncestor(n)) return;
-    expanded = expanded.concat(expandNode(n, 0));
+    expandNode(n, 0);
   });
   return expanded;
 }
@@ -818,6 +826,8 @@ function render(preserveScroll) {
   if (window.MomentumConversations) window.MomentumConversations.beforeRender();
   var el = document.getElementById('treeEl');
   if (!el) return;
+  stopMobileShowMore();
+  el.classList.remove('defer-rows');
   el.setAttribute('aria-busy', 'false');
   var todayOptions = document.getElementById('todayOptions');
   if (todayOptions) todayOptions.style.display = activeTab === 'today' ? 'flex' : 'none';
@@ -839,6 +849,11 @@ function render(preserveScroll) {
   suppressBlur = true; // prevent blur events from re-renders firing saves
   var fid = focusId; // capture once: a blur/focus during the rebuild can mutate the global
   var list = visibleList();
+  // Keep all tasks in the DOM for find, focus, selection and drag/drop.
+  // Only defer offscreen layout in large All Tasks lists on capable browsers.
+  el.classList.toggle('defer-rows', activeTab === 'all' && list.length >= 200 &&
+    typeof window.IntersectionObserver === 'function' &&
+    !!(window.CSS && window.CSS.supports('content-visibility', 'auto')));
 
   if (!list.length) {
     if (activeTab === 'tree') el.innerHTML = '<div class="empty" role="status"><strong>No projects yet</strong><br>Create your first section or task.<br><button class="add-root-btn" onclick="addRoot()">+ Add first item</button></div>';
@@ -2658,6 +2673,9 @@ function updateSearchCount() {
 }
 
 function renderSearchResults() {
+  stopMobileShowMore();
+  var searchTree = document.getElementById('treeEl');
+  if (searchTree) searchTree.classList.remove('defer-rows');
   var el = document.getElementById('treeEl');
   if (!el) return;
   suppressBlur = true;
@@ -4108,15 +4126,17 @@ function redo() {
 // Mobile detection and layout — applied directly via inline styles to bypass iframe CSS issues
 var isMobile = false;
 
-function updateMobileShowMore(treeEl) {
-  var buttons = new Map();
-  treeEl.querySelectorAll('[data-showmore]').forEach(function(btn) {
-    buttons.set(btn.dataset.showmore, btn);
-  });
+var mobileShowMoreObserver = null;
+var mobileShowMoreResizeObserver = null;
+function stopMobileShowMore() {
+  if (mobileShowMoreObserver) mobileShowMoreObserver.disconnect();
+  if (mobileShowMoreResizeObserver) mobileShowMoreResizeObserver.disconnect();
+  mobileShowMoreObserver = mobileShowMoreResizeObserver = null;
+}
+
+function measureMobileShowMore(displays, buttons) {
   var updates = [];
-  // Read every height before changing any button class. Interleaving writes
-  // with these reads forces a full layout for each row in a large list.
-  treeEl.querySelectorAll('.node-display').forEach(function(el) {
+  displays.forEach(function(el) {
     var btn = buttons.get(el.dataset.disp);
     if (btn && !el.classList.contains('expanded')) {
       updates.push({ button: btn, needed: el.scrollHeight > el.clientHeight + 2 });
@@ -4125,6 +4145,37 @@ function updateMobileShowMore(treeEl) {
   updates.forEach(function(update) {
     update.button.classList.toggle('needed', update.needed);
   });
+}
+
+function updateMobileShowMore(treeEl) {
+  stopMobileShowMore();
+  var buttons = new Map();
+  treeEl.querySelectorAll('[data-showmore]').forEach(function(btn) {
+    buttons.set(btn.dataset.showmore, btn);
+  });
+  if (treeEl.classList && treeEl.classList.contains('defer-rows')) {
+    var nearby = new Set();
+    var observer = new window.IntersectionObserver(function(entries) {
+      if (mobileShowMoreObserver !== observer) return; // superseded render
+      entries.forEach(function(entry) {
+        var display = entry.target.querySelector('.node-display');
+        if (!display) return;
+        if (entry.isIntersecting) nearby.add(display); else nearby.delete(display);
+      });
+      measureMobileShowMore(nearby, buttons);
+    }, { root: treeEl, rootMargin: '300px 0px' });
+    mobileShowMoreObserver = observer;
+    treeEl.querySelectorAll('.node-row').forEach(function(row) { observer.observe(row); });
+    if (typeof window.ResizeObserver === 'function') {
+      mobileShowMoreResizeObserver = new window.ResizeObserver(function() {
+        if (mobileShowMoreObserver === observer) measureMobileShowMore(nearby, buttons);
+      });
+      mobileShowMoreResizeObserver.observe(treeEl);
+    }
+  } else {
+    // Batch reads before writes, including the fallback for older browsers.
+    measureMobileShowMore(treeEl.querySelectorAll('.node-display'), buttons);
+  }
 }
 
 function applyMobileStyles() {
@@ -4234,6 +4285,7 @@ function applyMobileStyles() {
     }
   } else {
     // Reset to desktop
+    stopMobileShowMore();
     if (body) { body.style.padding = ''; body.style.background = ''; body.style.alignItems = ''; }
     if (app) { app.style.maxWidth = ''; app.style.height = ''; app.style.borderRadius = ''; app.style.border = ''; app.style.boxShadow = ''; app.style.margin = ''; }
     if (toolbar) { toolbar.style.height = ''; toolbar.style.padding = ''; toolbar.style.fontSize = ''; }

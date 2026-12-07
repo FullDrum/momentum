@@ -76,6 +76,69 @@ test('attaching handlers never measures hidden editors; activation still sizes t
   assert.equal(input.style.height, '144px');
 });
 
+test('large mobile lists measure nearby rows only, refresh on resize and release old observers', () => {
+  const c = app(), observers = [], resizes = [], events = [], states = new Map();
+  c.window.IntersectionObserver = class {
+    constructor(callback, options) { this.callback = callback; this.options = options; this.rows = []; observers.push(this); }
+    observe(row) { this.rows.push(row); }
+    disconnect() { this.disconnected = true; }
+  };
+  c.window.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; resizes.push(this); }
+    observe() {}
+    disconnect() { this.disconnected = true; }
+  };
+  let narrow = true;
+  const displays = Array.from({length: 1800}, (_, i) => ({
+    dataset: {disp: String(i)}, classList: {contains() { return i === 2; }},
+    get scrollHeight() { events.push('read'); return narrow ? 100 : 40; },
+    get clientHeight() { events.push('read'); return 40; }
+  }));
+  const buttons = displays.map(el => ({dataset: {showmore: el.dataset.disp},
+    classList: {toggle(name, needed) { events.push('write'); states.set(el.dataset.disp, needed); }}
+  }));
+  const rows = displays.map(display => ({querySelector() { return display; }}));
+  const tree = {classList: {contains() { return true; }}, querySelectorAll(selector) {
+    return selector === '[data-showmore]' ? buttons : rows;
+  }};
+  c.updateMobileShowMore(tree);
+  assert.equal(events.length, 0, 'registration cannot force offscreen layout');
+  assert.equal(observers[0].rows.length, 1800, 'all rows remain available for scrolling');
+  assert.equal(observers[0].options.root, tree);
+  observers[0].callback(rows.map((target, i) => ({target, isIntersecting: i < 3})));
+  assert.deepEqual(events, ['read', 'read', 'read', 'read', 'write', 'write']);
+  assert.equal(states.size, 2, 'expanded row keeps its collapse button');
+  events.length = 0; narrow = false;
+  resizes[0].callback();
+  assert.equal(states.get('0'), false, 'wider viewport removes unnecessary control');
+  events.length = 0;
+  observers[0].callback([{target: rows[0], isIntersecting: false}, {target: rows[1797], isIntersecting: true}]);
+  assert.ok(states.has('1797'), 'scrolling reveals late rows without rebuilding the list');
+  assert.equal(events.filter(x => x === 'read').length, 4, 'leaving row is no longer measured');
+  c.updateMobileShowMore(tree);
+  assert.ok(observers[0].disconnected && resizes[0].disconnected);
+  events.length = 0;
+  observers[0].callback([{target: rows[10], isIntersecting: true}]);
+  resizes[0].callback();
+  assert.equal(events.length, 0, 'queued callbacks from previous render cannot touch stale DOM');
+  c.stopMobileShowMore();
+  assert.ok(observers[1].disconnected && resizes[1].disconnected);
+});
+
+test('date view uses fresh linear indexes after a move and undo, without repeated task scans', () => {
+  const c = app(); c.activeTab = 'all'; c.hideDone = false;
+  c.nodes = Array.from({length: 1800}, (_, i) => node(String(i), 'Synthetic task', i % 3 ? String(i - 1) : null, c.TODAY));
+  c.nodes.find = () => { throw new Error('repeated full parent scan'); };
+  c.children = () => { throw new Error('repeated full child scan'); };
+  const original = Array.from(c.visibleList(), r => [r.node.id, r.depth]);
+  assert.equal(original.length, 1800);
+  assert.deepEqual(original.slice(0, 3), [['0', 0], ['1', 1], ['2', 2]]);
+  c.nodes[1].parentId = null;
+  assert.deepEqual(Array.from(c.visibleList(), r => r.depth).slice(0, 3), [0, 0, 1]);
+  c.nodes[1].parentId = '0';
+  assert.deepEqual(Array.from(c.visibleList(), r => [r.node.id, r.depth]), original);
+});
+
 test('flat row rendering reuses visible-child information without rescanning children', () => {
   const c = app();
   c.activeTab = 'all';
@@ -190,7 +253,7 @@ test('All Tasks renders each row in its own group when dates repeat in tree orde
   const c = app();
   c.activeTab = 'all'; c.collapsed = {}; c.hideDone = false;
   c.nodes = [node('p', 'Parent today', null, '2026-09-19'), node('c', 'Future child', 'p', '2026-09-20'), node('q', 'Future parent', null, '2026-09-20'), node('r', 'Today child', 'q', '2026-09-19'), node('s', 'Today grandchild', 'r', '2026-09-19')];
-  const tree = { setAttribute() {}, scrollTop: 0, innerHTML: '' };
+  const tree = { setAttribute() {}, classList: {remove() {}, toggle() {}}, scrollTop: 0, innerHTML: '' };
   c.document.getElementById = id => id === 'treeEl' ? tree : null;
   c.rowHTML = n => `<task id="${n.id}"></task>`;
   c.attachEvents = c.attachDragEvents = c.updateZoomCrumb = () => {};
