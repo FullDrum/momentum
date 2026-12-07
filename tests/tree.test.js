@@ -9,6 +9,8 @@ const core = require('../core.js');
 // cascade. The app functions run in a vm with stubbed DOM/rendering.
 
 function app() {
+  const keyHandlers = [];
+  let readyHandler;
   const element = () => ({ style: {}, setAttribute() {}, appendChild() {}, remove() {}, classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} }, addEventListener() {}, querySelector() { return null; } });
   const context = vm.createContext({
     MomentumCore: core,
@@ -20,7 +22,7 @@ function app() {
     localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
     document: { hidden: false, readyState: 'loading', activeElement: null,
       getElementById() { return null; }, querySelector: element, querySelectorAll() { return []; },
-      createElement: element, head: element(), body: element(), documentElement: element(), addEventListener() {}
+      createElement: element, head: element(), body: element(), documentElement: element(), addEventListener(type, handler) { if (type === 'keydown') keyHandlers.push(handler); if (type === 'DOMContentLoaded') readyHandler = handler; }
     },
     window: { addEventListener() {}, open() {} }, navigator: {},
     setTimeout() {}, clearTimeout() {}, setInterval() {}, requestAnimationFrame() {},
@@ -33,6 +35,8 @@ function app() {
   context.showStatusBanner = () => {};
   context.updateQueueBanner = () => {};
   context.markLastSync = () => {};
+  context.keyHandlers = keyHandlers;
+  context.readyHandler = readyHandler;
   return context;
 }
 
@@ -201,6 +205,78 @@ for (const control of ['desktop collapse', 'mobile collapse', 'zoom']) {
     c.undo();
     assert.equal(JSON.stringify(c.nodes), before, 'Undo after Redo restores the whole branch again');
   });
+}
+
+for (const control of ['badge', 'editing shortcut', 'global shortcut']) {
+  test(`remove from Today through ${control} removes the selected branch and supports Undo`, () => {
+    const c = app();
+    c.activeTab = 'today';
+    c.nodes = [
+      node('a', 'Ancestor', null, '2026-09-19 07:00:00'),
+      node('p', 'Selected parent', 'a', '2026-09-19 08:00:00'),
+      node('c', 'Child', 'p', '2026-09-19 09:00:00'),
+      node('g', 'Grandchild', 'c', '2026-09-19 10:00:00'),
+      node('s', 'Sibling', 'a', '2026-09-19 11:00:00')
+    ];
+    const before = JSON.stringify(c.nodes);
+    if (control === 'badge') {
+      const badge = { dataset: { settoday: 'p' }, style: {} };
+      const tree = { querySelectorAll: selector => selector === '[data-settoday]' ? [badge] : [] };
+      c.document.getElementById = id => id === 'treeEl' ? tree : null;
+      c._origAttachEvents();
+      badge.onclick({ stopPropagation() {} });
+    } else if (control === 'editing shortcut') {
+      const event = { key: 'X', ctrlKey: true, shiftKey: true, preventDefault() { this.defaultPrevented = true; } };
+      c.focusId = 'p';
+      c.handleKey(event,
+        { dataset: { id: 'p', flat: 'true' }, value: 'Selected parent' });
+      c.keyHandlers.forEach(handler => handler(event));
+    } else {
+      c.focusId = 'p';
+      c.keyHandlers.forEach(handler => handler({ key: 'X', ctrlKey: true, shiftKey: true, preventDefault() {} }));
+    }
+    for (const id of ['p', 'c', 'g']) {
+      const task = c.nodes.find(n => n.id === id);
+      assert.equal(task.date, '2026-09-18 00:00:00', 'every selected descendant moves to yesterday');
+      assert.equal(c.queueState.saves[id].date, task.date, 'each changed date must be queued');
+    }
+    assert.equal(c.nodes[0].date, '2026-09-19 07:00:00', 'ancestor stays unchanged');
+    assert.equal(c.nodes[4].date, '2026-09-19 11:00:00', 'sibling stays unchanged');
+    assert.deepEqual(Array.from(c.visibleList(), r => r.node.id), ['a', 's']);
+    const after = JSON.stringify(c.nodes);
+    c.undo();
+    assert.equal(JSON.stringify(c.nodes), before);
+    c.redo();
+    assert.equal(JSON.stringify(c.nodes), after);
+  });
+}
+
+for (const control of ['desktop', 'mobile']) {
+  for (const action of ['setTaskToday', 'removeTaskFromToday']) {
+    test(`${control} tab navigation does not consume ${action} Undo or clear Redo`, () => {
+      const c = app();
+      c.checkMobile = () => {};
+      const button = { dataset: { tab: 'all' }, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {} };
+      c.document.querySelectorAll = selector =>
+        (control === 'desktop' && selector === '.tab') ||
+        (control === 'mobile' && selector.startsWith('.mobile-nav-btn')) ? [button] : [];
+      c.document.getElementById = id => id === 'collapseBtn' ? {} : null;
+      c.readyHandler();
+      c.activeTab = 'today';
+      c.nodes = [node('p', 'Parent', null, '2026-09-19 08:00:00'), node('c', 'Child', 'p', '2026-09-20 09:00:00')];
+      const before = JSON.stringify(c.nodes);
+      c.pushUndo(); c[action](c.nodes[0]);
+      const after = JSON.stringify(c.nodes);
+      button.onclick();
+      assert.equal(c.activeTab, 'all');
+      c.undo();
+      assert.equal(JSON.stringify(c.nodes), before, 'one Undo restores branch dates after switching tabs');
+      assert.equal(c.navHistory.at(-1).tab, 'today');
+      button.onclick();
+      c.redo();
+      assert.equal(JSON.stringify(c.nodes), after, 'switching tabs preserves Redo');
+    });
+  }
 }
 
 test('setTaskToday cascades today date to the whole subtree', () => {
