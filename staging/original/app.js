@@ -686,7 +686,7 @@ function ancestors(id) {
   return a;
 }
 function breadcrumb(id) { return ancestors(id).map(n => n.name || '…').join(' › '); }
-// Set a task (and its whole subtree) to today so the group moves together. Call
+// Set a task and its whole subtree to the same date. Call
 // pushUndo() before invoking; the caller renders.
 function setTaskBranchDate(n, date) {
   [n.id].concat(descendants(n.id)).forEach(function(id) {
@@ -4972,7 +4972,7 @@ document.addEventListener('DOMContentLoaded', function() {
   }
   document.querySelectorAll('.tab').forEach(function(t) {
     t.onclick = function() {
-      pushUndo();
+      pushNav();
       activeTab = t.dataset.tab;
       if (activeTab !== 'tree') zoomedId = null;
       document.querySelectorAll('.tab').forEach(function(x) { x.classList.remove('active'); x.setAttribute('aria-selected', 'false'); });
@@ -4986,7 +4986,7 @@ document.addEventListener('DOMContentLoaded', function() {
   // Wire mobile nav buttons
   document.querySelectorAll('.mobile-nav-btn[data-tab]').forEach(function(btn) {
     btn.onclick = function() {
-      pushUndo();
+      pushNav();
       activeTab = btn.dataset.tab;
       if (activeTab !== 'tree') zoomedId = null;
       document.querySelectorAll('.mobile-nav-btn').forEach(function(x) { x.classList.remove('active'); });

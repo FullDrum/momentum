@@ -10,6 +10,7 @@ const core = require('../core.js');
 
 function app() {
   const keyHandlers = [];
+  let readyHandler;
   const element = () => ({ style: {}, setAttribute() {}, appendChild() {}, remove() {}, classList: { contains() { return false; }, toggle() {}, add() {}, remove() {} }, addEventListener() {}, querySelector() { return null; } });
   const context = vm.createContext({
     MomentumCore: core,
@@ -21,7 +22,7 @@ function app() {
     localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
     document: { hidden: false, readyState: 'loading', activeElement: null,
       getElementById() { return null; }, querySelector: element, querySelectorAll() { return []; },
-      createElement: element, head: element(), body: element(), documentElement: element(), addEventListener(type, handler) { if (type === 'keydown') keyHandlers.push(handler); }
+      createElement: element, head: element(), body: element(), documentElement: element(), addEventListener(type, handler) { if (type === 'keydown') keyHandlers.push(handler); if (type === 'DOMContentLoaded') readyHandler = handler; }
     },
     window: { addEventListener() {}, open() {} }, navigator: {},
     setTimeout() {}, clearTimeout() {}, setInterval() {}, requestAnimationFrame() {},
@@ -35,6 +36,7 @@ function app() {
   context.updateQueueBanner = () => {};
   context.markLastSync = () => {};
   context.keyHandlers = keyHandlers;
+  context.readyHandler = readyHandler;
   return context;
 }
 
@@ -247,6 +249,34 @@ for (const control of ['badge', 'editing shortcut', 'global shortcut']) {
     c.redo();
     assert.equal(JSON.stringify(c.nodes), after);
   });
+}
+
+for (const control of ['desktop', 'mobile']) {
+  for (const action of ['setTaskToday', 'removeTaskFromToday']) {
+    test(`${control} tab navigation does not consume ${action} Undo or clear Redo`, () => {
+      const c = app();
+      c.checkMobile = () => {};
+      const button = { dataset: { tab: 'all' }, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {} };
+      c.document.querySelectorAll = selector =>
+        (control === 'desktop' && selector === '.tab') ||
+        (control === 'mobile' && selector.startsWith('.mobile-nav-btn')) ? [button] : [];
+      c.document.getElementById = id => id === 'collapseBtn' ? {} : null;
+      c.readyHandler();
+      c.activeTab = 'today';
+      c.nodes = [node('p', 'Parent', null, '2026-09-19 08:00:00'), node('c', 'Child', 'p', '2026-09-20 09:00:00')];
+      const before = JSON.stringify(c.nodes);
+      c.pushUndo(); c[action](c.nodes[0]);
+      const after = JSON.stringify(c.nodes);
+      button.onclick();
+      assert.equal(c.activeTab, 'all');
+      c.undo();
+      assert.equal(JSON.stringify(c.nodes), before, 'one Undo restores branch dates after switching tabs');
+      assert.equal(c.navHistory.at(-1).tab, 'today');
+      button.onclick();
+      c.redo();
+      assert.equal(JSON.stringify(c.nodes), after, 'switching tabs preserves Redo');
+    });
+  }
 }
 
 test('setTaskToday cascades today date to the whole subtree', () => {
@@ -543,6 +573,7 @@ test('structure: global Enter creates a new task when not editing', () => {
   const src = fs.readFileSync(path.join(__dirname, '../app.js'), 'utf8');
   assert.match(src, /e\.key === 'Enter' && !inInput/, 'global Enter handler exists');
 });
+
 test('newly synced children stay under a local parent whose watching flag is unset', () => {
   const c = app();
   c.activeTab = 'today';
@@ -563,4 +594,3 @@ test('Backspace on an empty conversation task does not silently delete it', () =
   const c=app();c.activeTab='today';c.focusId='blank';c.nodes=[Object.assign(node('blank','',null,'2026-09-19 10:00:00'),{retainEmpty:true,hasConversation:true})];
   c.handleKey({key:'Backspace',preventDefault(){}},{dataset:{id:'blank'},value:''});assert.equal(c.nodes.length,1);
 });
-

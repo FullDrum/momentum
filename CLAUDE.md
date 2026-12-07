@@ -42,3 +42,5 @@ Momentum is Nikita's collaborative task and project outliner (Pacific/Auckland).
 - Update or add focused tests for behavior changes. Run the Node suite before committing.
 - Bump the cache name in `sw.js` when changing cached assets so installed clients receive the new version.
 - Check the current Git diff and working tree before editing or deploying. Existing local changes may belong to another workflow.
+
+- Desktop and mobile tab switches use navigation history, not task Undo; switching views does not consume an edit undo step or clear Redo.
