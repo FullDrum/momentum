@@ -686,14 +686,23 @@ function ancestors(id) {
   return a;
 }
 function breadcrumb(id) { return ancestors(id).map(n => n.name || '…').join(' › '); }
-// Set a task (and its whole subtree) to today so the group moves together. Call
+// Set a task and its whole subtree to the same date. Call
 // pushUndo() before invoking; the caller renders.
-function setTaskToday(n) {
-  var t = localDateTime();
+function setTaskBranchDate(n, date) {
   [n.id].concat(descendants(n.id)).forEach(function(id) {
     var x = nodes.find(function(xx) { return xx.id === id; });
-    if (x) { x.date = t; scheduleSave(x); }
+    if (x) { x.date = date; scheduleSave(x); }
   });
+}
+function setTaskToday(n) {
+  setTaskBranchDate(n, localDateTime());
+}
+// Removing Today mirrors scheduling Today: move the selected branch together.
+// Call pushUndo() before invoking; the caller renders.
+function removeTaskFromToday(n) {
+  var yesterday = new Date();
+  yesterday.setDate(yesterday.getDate() - 1);
+  setTaskBranchDate(n, MomentumCore.localDay(yesterday) + ' 00:00:00');
 }
 function flattenVisible(pid, depth) {
   return children(pid).flatMap(n => {
@@ -749,14 +758,18 @@ function visibleList() {
     tasks.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   }
 
-  // Expand each matched task with its children in tree order.
-  // Children already in the task set only appear under their parent (deduped).
+  // Date views nest matched tasks only within their own date group.
+  // A different-date child becomes a view root; its parentId is unchanged.
   var taskSet = new Set(tasks.map(n => n.id));
   var seen = new Set();
 
   function visibleChild(c, parent) {
     // Watched rows form a separate list in Today and All Tasks.
-    if ((activeTab === 'all' || activeTab === 'today') && !!c.watching !== !!parent.watching) return false;
+    if (activeTab === 'all' || activeTab === 'today') {
+      if (!taskSet.has(c.id) || !taskSet.has(parent.id)) return false;
+      if (!!c.watching !== !!parent.watching) return false;
+      if (!c.watching && (c.date || '').slice(0, 10) !== (parent.date || '').slice(0, 10)) return false;
+    }
     return !c.isSection && ((c.name && c.name.trim()) || c.id === focusId || keepEmptyNode(c)) && doneFilter(c);
   }
 
@@ -787,8 +800,7 @@ function visibleList() {
   var expanded = [];
   tasks.forEach(function(n) {
     if (seen.has(n.id)) return; // already rendered as a child
-    // A matched descendant stays inside its matched ancestor's block, even
-    // when the ancestor is collapsed or an intermediate child has another date.
+    // Collapse applies only inside the same visible date/Watching block.
     if (belongsUnderMatchedAncestor(n)) return;
     expanded = expanded.concat(expandNode(n, 0));
   });
@@ -838,23 +850,22 @@ function render(preserveScroll) {
   }
 
   if (activeTab === 'all' || activeTab === 'assigned') {
-    // Group by date using only depth-0 (root) nodes for section headers.
-    // Children (depth > 0) are rendered immediately after their parent,
-    // not in a separate date group.
+    // All Tasks uses each task's own date. Assigned keeps its tree blocks.
     var groups = []; // [{key, items:[{node,depth,flat}]}]
     var keyOrder = [];
     var keyMap = {};
+    var currentGroup;
     list.forEach(function(item) {
-      if (item.depth === 0) {
+      if (activeTab === 'all' || item.depth === 0) {
         var k = activeTab === 'all' && item.node.watching
           ? 'watching'
           : item.node.date ? item.node.date.slice(0, 10) : 'undated';
         if (!keyMap[k]) { keyMap[k] = []; keyOrder.push(k); }
         keyMap[k].push(item);
+        currentGroup = k;
       } else {
         // Attach to whichever group was last opened
-        var lastKey = keyOrder[keyOrder.length - 1];
-        if (lastKey) keyMap[lastKey].push(item);
+        if (currentGroup) keyMap[currentGroup].push(item);
       }
     });
     keyOrder.sort(function(a, b) {
@@ -1106,7 +1117,7 @@ function attachEvents() {
   el.querySelectorAll('[data-toggle]').forEach(b => {
     b.onclick = e => {
       e.stopPropagation();
-      pushUndo();
+      // Expanding a branch changes the view, not the task edit history.
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
       render(true);
@@ -1120,7 +1131,6 @@ function attachEvents() {
   el.querySelectorAll('.mobile-toggle').forEach(function(b) {
     b.onclick = function(e) {
       e.stopPropagation();
-      pushUndo();
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
       render(true);
@@ -1261,14 +1271,7 @@ function attachEvents() {
       if (!n || n.isSection) return;
       pushUndo();
       if (n.date && n.date.slice(0,10) === TODAY) {
-        // Demote: set to yesterday so it leaves the Today tab but keeps a date.
-        // (Single node only — demote does not cascade.)
-        var yest = new Date();
-        yest.setDate(yest.getDate() - 1);
-        n.date = yest.getFullYear() + '-' +
-          String(yest.getMonth()+1).padStart(2,'0') + '-' +
-          String(yest.getDate()).padStart(2,'0') + ' 00:00:00';
-        scheduleSave(n);
+        removeTaskFromToday(n);
       } else {
         setTaskToday(n);
       }
@@ -1649,9 +1652,7 @@ function handleKey(e, inp) {
       }
     }
     if (!target) return;
-    // Align the child's date to its new parent so they stay in the same date
-    // group (rather than blocking an indent when the dates differ).
-    if (activeTab === 'today' || activeTab === 'all') cur.date = target.date;
+    // Changing hierarchy preserves the task's own work-list date.
     cur.parentId = target.id;
     mlog('[MOM] tab-indent', id, '->', target.id, 'activeElement=', document.activeElement && document.activeElement.id);
     collapsed[target.id] = false; saveCollapsed();
@@ -1706,13 +1707,7 @@ function handleKey(e, inp) {
       pushUndo();
       cur.name = inp.value.trim() || cur.name;
       if (cur.date && cur.date.slice(0, 10) === TODAY) {
-        // Already today — demote to yesterday (single node)
-        var yest = new Date();
-        yest.setDate(yest.getDate() - 1);
-        cur.date = yest.getFullYear() + '-' +
-          String(yest.getMonth()+1).padStart(2,'0') + '-' +
-          String(yest.getDate()).padStart(2,'0') + ' 00:00:00';
-        scheduleSave(cur);
+        removeTaskFromToday(cur);
       } else {
         setTaskToday(cur);
       }
@@ -3018,7 +3013,7 @@ function claimOwnership() {
 }
 
 function zoomInto(id) {
-  pushUndo();
+  pushNav();
   zoomedId = id;
   updateZoomCrumb();
   render();
@@ -4652,6 +4647,7 @@ document.addEventListener('keydown', function(e) {
 
   // Ctrl+Shift+X: toggle today on focused node
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'X' || e.key === 'x')) {
+    if (e.defaultPrevented) return; // The task editor already handled this shortcut.
     e.preventDefault();
     var focusedNode = nodes.find(function(n) { return n.id === focusId; });
     if (focusedNode && !focusedNode.isSection) {
@@ -4659,12 +4655,7 @@ document.addEventListener('keydown', function(e) {
       var inp2 = focusId ? document.getElementById('inp_' + focusId) : null;
       if (inp2 && inp2.value.trim()) focusedNode.name = inp2.value.trim();
       if (focusedNode.date && focusedNode.date.slice(0, 10) === TODAY) {
-        var yest2 = new Date();
-        yest2.setDate(yest2.getDate() - 1);
-        focusedNode.date = yest2.getFullYear() + '-' +
-          String(yest2.getMonth()+1).padStart(2,'0') + '-' +
-          String(yest2.getDate()).padStart(2,'0') + ' 00:00:00';
-        scheduleSave(focusedNode);
+        removeTaskFromToday(focusedNode);
       } else {
         setTaskToday(focusedNode);
       }
@@ -4981,7 +4972,7 @@ document.addEventListener('DOMContentLoaded', function() {
   }
   document.querySelectorAll('.tab').forEach(function(t) {
     t.onclick = function() {
-      pushUndo();
+      pushNav();
       activeTab = t.dataset.tab;
       if (activeTab !== 'tree') zoomedId = null;
       document.querySelectorAll('.tab').forEach(function(x) { x.classList.remove('active'); x.setAttribute('aria-selected', 'false'); });
@@ -4995,7 +4986,7 @@ document.addEventListener('DOMContentLoaded', function() {
   // Wire mobile nav buttons
   document.querySelectorAll('.mobile-nav-btn[data-tab]').forEach(function(btn) {
     btn.onclick = function() {
-      pushUndo();
+      pushNav();
       activeTab = btn.dataset.tab;
       if (activeTab !== 'tree') zoomedId = null;
       document.querySelectorAll('.mobile-nav-btn').forEach(function(x) { x.classList.remove('active'); });

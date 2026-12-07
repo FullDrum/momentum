@@ -16,10 +16,11 @@ Momentum is Nikita's collaborative task and project outliner (Pacific/Auckland).
 ## Tree and date behavior
 
 - Each node has a `parentId`; sections and tasks share the same shape. The `nodes` array preserves tree order, and `order` is used when saving/reordering. `children()`, `descendants()`, and `ancestors()` in `app.js` navigate the tree.
-- Projects shows the tree. Today selects tasks scheduled for the local day, then shows their child subtree as a block even when a child has another date. All Tasks shows task subtrees grouped under the date of each displayed root task. Assigned to Me is a filtered view.
-- This is intentional: a child is normally a step of its parent and stays visible when the parent is the focus for Today. Choosing Today on a parent calls `setTaskToday()` and moves the whole subtree to today. Choosing Today on an individual child can surface that child separately.
+- Projects shows the full tree. Today selects tasks by their own local work-list date. All Tasks groups each task by its own date. Same-date children remain nested; different-date children appear as view roots with their existing breadcrumb. Dates, IDs and parent links do not change while rendering. Watching remains a separate opt-in list. Assigned to Me is a filtered view.
+- Choosing Today calls `setTaskToday()` and moves the selected task and all descendants to today. Choosing Today on a child leaves its ancestors and siblings unchanged. Collapse affects only descendants in the same visible date/Watching block; it cannot hide a separately dated task.
+- Clicking an already-today badge or toggling Today with Ctrl+Shift+X calls `removeTaskFromToday()` and assigns yesterday to the selected task and every descendant. Ancestors and siblings stay unchanged. Undo restores the exact original dates of the entire branch; Redo reapplies yesterday. The editor-handled shortcut is not handled a second time by the global key listener.
 - In Today and All Tasks, Enter on a task makes a sibling after its subtree; Tab nests a task under a neighboring task; Shift+Tab moves it out. Drag and drop can reorder or nest. Task rows with visible children have a toggle to open or close their subtree; collapse state is shared with Projects. The related workflow tests are in `tests/tree.test.js`.
-- Current implementation detail: Tab in Today/All Tasks aligns the indented task's date with its new parent. Enter on a top-level task in these views creates a sibling dated now; Enter on a child inherits its parent date. Keep these rules in mind when changing date or outline behavior.
+- Tab in Today/All Tasks preserves the indented task's date. Canonical Enter on a top-level task creates a sibling dated now; Enter on a child inherits its parent date. Staging defaults newly created tasks to Today. Keep these rules in mind when changing date or outline behavior.
 
 ## Sync and accounts
 
@@ -41,3 +42,5 @@ Momentum is Nikita's collaborative task and project outliner (Pacific/Auckland).
 - Update or add focused tests for behavior changes. Run the Node suite before committing.
 - Bump the cache name in `sw.js` when changing cached assets so installed clients receive the new version.
 - Check the current Git diff and working tree before editing or deploying. Existing local changes may belong to another workflow.
+
+- Desktop and mobile tab switches use navigation history, not task Undo; switching views does not consume an edit undo step or clear Redo.
