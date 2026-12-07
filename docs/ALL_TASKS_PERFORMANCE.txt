@@ -1,0 +1,86 @@
+All Tasks rendering performance — 7 December 2026
+
+Scope: development / private staging only. Based on PR #13 head 7f46c31.
+
+Cause
+The initial attachment pass wrote textarea height and read scrollHeight for
+every hidden editor. Mobile styling then alternated style/class writes and
+scrollHeight/clientHeight reads for each row. Those reads synchronously force
+layout across a large tree. Redundant temporary font sizes were overwritten
+later in the same call. Date-row HTML also rescanned all nodes for children
+even though visibleList had already provided the required child information.
+
+Change
+- Size an editor when activated/edited, not when hidden during list rebuild.
+- Apply final mobile sizes, then read every truncation height, then update
+  disclosure classes. Index disclosure buttons once rather than querying the
+  entire tree once per row. Preserve expanded controls.
+- Reuse visible-child information when rendering date-view rows.
+- No task/date/Undo/Redo logic, persistence or API changes.
+
+Reproduction
+node scripts/performance-preview.cjs /absolute/path/to/baseline-app.js
+Open http://127.0.0.1:8767/before and /after, reload at 447 x 665, click All tasks.
+The local-only harness builds 1800 synthetic tasks, blocks external connections
+with CSP and replaces persistence. It never loads account records. The page
+prints render timing and per-stage timing, using the actual app functions.
+Do not deploy the preview server or its runtime overrides.
+
+Observed single-run measurements on the same browser/fixture (milliseconds):
+                         Before       After
+render                    16045        2014
+visibleList                 248         172
+rowHTML total               438         168
+attachEvents               2614          98
+applyMobileStyles         12196        1265
+two animation frames      21856        8461
+
+These are diagnostic samples, not universal latency guarantees or medians.
+The initial profile omitted mobile-viewport.js on both sides; the checked-in
+harness includes it for editor behavior checks. No server requests occur.
+The large DOM still incurs significant layout/paint/accessibility overhead;
+this patch removes repeated forced layout, it does not virtualize the list.
+
+Validation
+175 Node tests passed. New tests check read-before-write ordering on 1800 rows,
+expanded disclosure preservation, no hidden editor measurement and sizing on
+activation, and no repeated child scan for date rows. Existing date filtering,
+whole-branch Today/removal, Undo/Redo and persistence regressions pass.
+Local browser: two different-date directions, disclosure expansion and editor
+activation checked. A long editor's initial clientHeight/scrollHeight mismatch
+(290/317px) was identical before and after; this pre-existing behavior is not
+changed by the performance patch.
+
+Follow-up — 8 December 2026 (baseline: PR #15 c72071c)
+
+Residual work was offscreen row layout/paint, mobile text measurement, and
+repeated parent/child scans in visibleList. All Tasks with 200+ visible tasks
+now uses content-visibility:auto and remembered intrinsic heights. The complete
+DOM remains available to search, keyboard focus and existing task handlers.
+Mobile disclosure measurements are restricted to rows within 300px of the
+scroll viewport, batched before class writes. Intersection/resize observers
+are replaced on rerender and released on search, empty views and desktop mode.
+Older browsers retain the eager path. View-local parent/child maps replace
+repeated scans and list concatenation; no caches survive task mutations.
+
+Three paired local runs, 1800 synthetic tasks, 447 x 665, same harness including
+mobile-viewport.js; milliseconds (baseline -> follow-up):
+  render:     981/1769/988 -> 508/365/313 (median 988 -> 365)
+  two frames: 3598/4505/3071 -> 830/765/766 (median 3598 -> 766)
+The two-frame metric is elapsed time to two requestAnimationFrame callbacks,
+not a formal interaction-to-next-paint metric or a real-phone guarantee.
+At 1280 x 720, a single sample was 4234 -> 703ms to two frames.
+
+177 Node tests pass. Added coverage for lazy measurement of 1800 rows, scrolling
+into a late row, width changes, stale callback rejection/disconnect, and fresh
+indexes after hierarchy mutations. Existing date/branch/Undo/Redo tests pass.
+Local browser verified long-text expand/collapse at top and end, scrolling to
+task 1799, editing task 1798, search finding task 1799, separate-date Today
+selection and whole-branch removal/Undo/Redo. All three branch dates moved to
+yesterday and depths stayed 0/1/2. Search clears deferred rendering correctly.
+
+Limits: all DOM nodes and handlers are still created on a rebuild. Very large
+lists can still cost time and memory. Unvisited row heights are estimated, so
+the scrollbar may adjust while scrolling. Native find, assistive technology,
+drag/drop across distant rows and physical iOS/Android devices need wider QA.
+Background reading: https://web.dev/articles/content-visibility

@@ -71,6 +71,10 @@
   .tree { flex: 1; overflow-y: auto; padding: 4px 0 60px; }
   .tree.drag-selecting { user-select: none; }
   .node-row { display: flex; align-items: flex-start; border-radius: 4px; min-height: 28px; }
+  /* Preserve offscreen rows for find/keyboard access, but skip their layout.
+     Remember measured heights so returning to a row preserves its size. */
+  #treeEl.defer-rows .node-row { content-visibility: auto; contain-intrinsic-height: auto 48px; }
+  .is-mobile #treeEl.defer-rows .node-row { contain-intrinsic-height: auto 100px; }
   .node-row .toggle, .node-row .drag-handle, .node-row .sel-btn, .node-row .node-check, .node-row .section-dot { flex-shrink: 0;  align-self: flex-start; margin-top: 6px; }
   .node-row:hover { background: var(--bg2); }
   .node-row.focused { background: var(--bg2); }
