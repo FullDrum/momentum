@@ -79,6 +79,78 @@ test('deferred list keeps a task in place across late layout and yields to manua
   assert.equal(listeners.size, 0);
 });
 
+test('All Tasks toggles only the same-date branch without replacing measured rows', () => {
+  const c = app();
+  c.activeTab = 'all';
+  c.nodes = [node('p', 'Parent', null, c.TODAY), node('c', 'Child', 'p', c.TODAY),
+    node('g', 'Grandchild', 'c', c.TODAY), node('other', 'Other day', 'p', '2026-09-21')];
+  const attrs = {}, removed = [], bound = [];
+  const tree = { classList: {toggle() {}} };
+  const button = {dataset: {toggle:'p'}, closest: () => row, setAttribute(k,v) { attrs[k] = v; }};
+  const siblings = [1,2,0].map(depth => ({dataset: {depth: String(depth)},
+    remove() { removed.push(depth); siblings.shift(); }}));
+  const row = {parentElement:tree, getBoundingClientRect: () => ({top:200}),
+    querySelector: () => button, get nextElementSibling() { return siblings[0]; },
+    after(fragment) { assert.equal(fragment, template.content); }};
+  const template = {content: {}};
+  c.document.getElementById = id => id === 'treeEl' ? tree : null;
+  c.document.createElement = tag => { assert.equal(tag, 'template'); return template; };
+  c.attachEvents = c.attachDragEvents = root => bound.push(root);
+  c.render = () => assert.fail('must retain the existing rows');
+  c.rowHTML = (n, depth) => n.id + depth;
+  c.collapsed = {p:true};
+  assert.equal(c.updateAllBranch(button), true);
+  assert.deepEqual(removed, [1,2]);
+  assert.equal(attrs['aria-expanded'], 'false');
+  assert.equal(attrs['aria-label'], 'Expand Parent');
+  c.collapsed.p = false;
+  assert.equal(c.updateAllBranch(button), true);
+  assert.equal(template.innerHTML, 'c1g2');
+  assert.deepEqual(bound, [template.content, template.content]);
+  assert.equal(attrs['aria-expanded'], 'true');
+  c.collapsed.c = true;
+  c.updateAllBranch(button);
+  assert.equal(template.innerHTML, 'c1', 'nested collapse survives parent toggle');
+  c.activeTab = 'today';
+  assert.equal(c.updateAllBranch(button), false);
+});
+
+test('bottom offset uses only the missing height and releases it on scroll or expansion', () => {
+  const c = app(), listeners = new Map();
+  let tail, scroll = 53, natural = 690;
+  const tree = {
+    clientHeight:637, get scrollHeight() { return natural + (tail ? tail.offsetHeight : 0); },
+    get scrollTop() { return scroll; },
+    set scrollTop(v) { scroll = Math.min(v, this.scrollHeight - this.clientHeight); },
+    appendChild(el) { tail = el; },
+    addEventListener(k,f) { listeners.set(k,f); },
+    removeEventListener(k) { listeners.delete(k); }
+  };
+  c.window.addEventListener = tree.addEventListener;
+  c.window.removeEventListener = tree.removeEventListener;
+  c.document.createElement = () => ({style:{}, setAttribute(){},
+    get offsetHeight() { return parseInt(this.style.height, 10); }, remove() { tail = null; }});
+  const row = {getBoundingClientRect: () => ({top:333.000015 - scroll})};
+  c.keepBranchOffset(tree, row, 196);
+  assert.equal(scroll, 137);
+  assert.equal(tail.offsetHeight, 84);
+  tree.scrollTop -= 30;
+  listeners.get('scroll')();
+  assert.equal(tail.offsetHeight, 54);
+  assert.equal(scroll, 107);
+  tree.scrollTop = 40;
+  listeners.get('scroll')();
+  assert.equal(tail, null);
+  assert.equal(listeners.size, 0);
+  tree.scrollTop = 53;
+  c.keepBranchOffset(tree, row, 196);
+  natural += 84;
+  c.keepBranchOffset(tree, row, 196);
+  assert.equal(scroll, 137);
+  assert.equal(tail, null);
+  assert.equal(listeners.size, 0);
+});
+
 test('mobile truncation measures every row before writing any button classes', () => {
   const c = app(), events = [], states = new Map();
   const displays = Array.from({length: 1800}, (_, i) => ({

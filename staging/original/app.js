@@ -818,6 +818,97 @@ function isOwner(n) { return !n.owner || n.owner === '' || n.owner === currentUs
 function canEdit(n) { return !n.readOnlyContext && (isOwner(n) || n.assignedTo === currentUser); }
 
 // ── Render ────────────────────────────────────────────────────────────────────
+function setDeferredRows(el, count) {
+  el.classList.toggle('defer-rows', activeTab === 'all' && count >= 200 &&
+    typeof window.IntersectionObserver === 'function' &&
+    !!(window.CSS && window.CSS.supports('content-visibility', 'auto')));
+}
+
+// A collapsed branch can shorten the scroll range below the current offset.
+// Keep only the missing pixels, giving them back as the user scrolls up.
+function clearListTail(tree) {
+  if (tree && tree.releaseTail) tree.releaseTail();
+}
+
+function keepBranchOffset(tree, row, top) {
+  clearListTail(tree);
+  var delta = row.getBoundingClientRect().top - top;
+  if (Math.abs(delta) <= 0.5) return;
+  // Subpixel layout can report 84.000015 for an 84px branch. Do not
+  // accumulate a full extra pixel on each collapse at fractional zoom.
+  var target = tree.scrollTop + delta;
+  tree.scrollTop = target;
+  var missing = Math.round((row.getBoundingClientRect().top - top) * 100) / 100;
+  if (missing <= 0.5) return;
+
+  var tail = document.createElement('div');
+  tail.setAttribute('aria-hidden', 'true');
+  tail.style.height = missing + 'px';
+  tree.appendChild(tail);
+  tree.scrollTop = target;
+  function trim() {
+    var spare = tree.scrollHeight - tree.clientHeight - tree.scrollTop;
+    if (spare < 1) return;
+    var keep = tail.offsetHeight - Math.floor(spare);
+    if (keep > 0) tail.style.height = keep + 'px';
+    else release();
+  }
+  function release() {
+    tree.removeEventListener('scroll', trim);
+    window.removeEventListener('resize', trim);
+    tail.remove();
+    delete tree.releaseTail;
+  }
+  tree.releaseTail = release;
+  tree.addEventListener('scroll', trim, { passive: true });
+  window.addEventListener('resize', trim);
+}
+
+// Keep measured rows above the toggle alive. Replacing them with estimated
+// heights even for one frame can move the parent before the next paint.
+function updateAllBranch(button) {
+  if (activeTab !== 'all' || focusId || (searchOpen && searchQuery)) return false;
+  var id = button.dataset.toggle;
+  var row = button.closest('.node-row');
+  var tree = document.getElementById('treeEl');
+  if (!row || row.parentElement !== tree) return false;
+  var list = visibleList();
+  var index = list.findIndex(function(item) { return item.node.id === id; });
+  if (index < 0 || !list[index].hasVisibleChildren) return false;
+  var depth = list[index].depth;
+  var top = row.getBoundingClientRect().top;
+  if (window.MomentumConversations) window.MomentumConversations.beforeRender();
+  // Only displayed descendants belong here. A child in another date group
+  // remains a root in its own group, even with a collapsed parent.
+  var next = row.nextElementSibling;
+  while (next && Number(next.dataset.depth) > depth) {
+    next.remove();
+    next = row.nextElementSibling;
+  }
+  if (!collapsed[id]) {
+    var html = [];
+    for (var i = index + 1; i < list.length && list[i].depth > depth; i++) {
+      var item = list[i];
+      html.push(rowHTML(item.node, item.depth, item.flat, item.hasVisibleChildren));
+    }
+    var template = document.createElement('template');
+    template.innerHTML = html.join('');
+    attachEvents(template.content);
+    attachDragEvents(template.content);
+    row.after(template.content);
+  }
+  var toggle = row.querySelector('.toggle[data-toggle]');
+  toggle.textContent = collapsed[id] ? '▶' : '▼';
+  toggle.setAttribute('aria-expanded', String(!collapsed[id]));
+  toggle.setAttribute('aria-label', (collapsed[id] ? 'Expand ' : 'Collapse ') + list[index].node.name);
+  setDeferredRows(tree, list.length);
+  if (selectedIds.size) updateSelectionStyles();
+  if (window.MomentumConversations) window.MomentumConversations.afterRender();
+  if (isMobile) applyMobileStyles();
+  keepBranchOffset(tree, row, top);
+  return true;
+}
+
 // Rebuilding a deferred list discards the measured heights above the viewport.
 // Keep a task at its visual offset instead of trusting the old pixel count.
 function captureListPosition(tree, preferredId) {
@@ -878,6 +969,7 @@ function render(preserveScroll, preferredId) {
   var el = document.getElementById('treeEl');
   if (!el) return;
   var savedScroll = preserveScroll ? el.scrollTop : 0;
+  clearListTail(el);
   var position = savedScroll && !focusId && activeTab === 'all' && el.classList.contains('defer-rows')
     ? captureListPosition(el, preferredId) : null;
   stopMobileShowMore();
@@ -903,9 +995,7 @@ function render(preserveScroll, preferredId) {
   var list = visibleList();
   // Keep all tasks in the DOM for find, focus, selection and drag/drop.
   // Only defer offscreen layout in large All Tasks lists on capable browsers.
-  el.classList.toggle('defer-rows', activeTab === 'all' && list.length >= 200 &&
-    typeof window.IntersectionObserver === 'function' &&
-    !!(window.CSS && window.CSS.supports('content-visibility', 'auto')));
+  setDeferredRows(el, list.length);
 
   if (!list.length) {
     if (activeTab === 'tree') el.innerHTML = '<div class="empty" role="status"><strong>No projects yet</strong><br>Create your first section or task.<br><button class="add-root-btn" onclick="addRoot()">+ Add first item</button></div>';
@@ -1181,15 +1271,15 @@ function rowHTML(n, depth, flat = false, hasVisibleChildren = false) {
   return `<div class="${rowClass}" data-id="${n.id}" data-depth="${depth}" style="padding-left:${indentPx}px;">${guides}${dragHandle}${toggleEl}${markerEl}${inputEl}${meta}${voiceButton}${acts}${mobileMenu}${mobileZoom}${mobileToggle}</div>`;
 }
 
-function attachEvents() {
-  var el = document.getElementById('treeEl');
+function attachEvents(root) {
+  var el = root || document.getElementById('treeEl');
   el.querySelectorAll('[data-toggle]').forEach(b => {
     b.onclick = e => {
       e.stopPropagation();
       // Expanding a branch changes the view, not the task edit history.
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
-      render(true, b.dataset.toggle);
+      if (!updateAllBranch(b)) render(true, b.dataset.toggle);
     };
     b.onkeydown = e => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -2728,6 +2818,7 @@ function updateSearchCount() {
 function renderSearchResults() {
   stopMobileShowMore();
   var searchTree = document.getElementById('treeEl');
+  clearListTail(searchTree);
   if (searchTree) searchTree.classList.remove('defer-rows');
   var el = document.getElementById('treeEl');
   if (!el) return;
@@ -3062,9 +3153,9 @@ function initDragAndDrop() {
   });
 }
 
-function attachDragEvents() {
+function attachDragEvents(root) {
   initDragAndDrop();
-  var el = document.getElementById('treeEl');
+  var el = root || document.getElementById('treeEl');
   if (!el) return;
   el.querySelectorAll('.drag-handle').forEach(function(handle) {
     handle.onmousedown = function(e) { startDrag(e, handle.dataset.drag); };
@@ -4705,8 +4796,8 @@ function attachMobileSwipe() {
 
 // Re-attach swipe after each render
 var _origAttachEvents = attachEvents;
-attachEvents = function() {
-  _origAttachEvents();
+attachEvents = function(root) {
+  _origAttachEvents(root);
   attachMobileSwipe();
 };
 
