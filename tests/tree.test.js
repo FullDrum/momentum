@@ -44,6 +44,41 @@ function node(id, name, parentId, date) {
   return { id, name, parentId, isSection: false, done: false, date, order: 1 };
 }
 
+test('deferred list keeps a task in place across late layout and yields to manual scrolling', () => {
+  const c = app(), frames = [], listeners = new Map();
+  c.requestAnimationFrame = cb => frames.push(cb);
+  c.document.addEventListener = (type, cb) => listeners.set(type, cb);
+  c.document.removeEventListener = (type, cb) => {
+    if (listeners.get(type) === cb) listeners.delete(type);
+  };
+  const tree = {scrollTop: 46080, getBoundingClientRect: () => ({top: 120, bottom: 680})};
+  let top = 46220;
+  const row = {dataset: {id: 'p'}, parentElement: tree, getBoundingClientRect() {
+    return {top: 120 + top - tree.scrollTop, bottom: 148 + top - tree.scrollTop};
+  }};
+  c.document.getElementById = id => id === 'disp_p' ? {closest: () => row} : null;
+  const position = c.captureListPosition(tree, 'p');
+  top += 540;
+  c.restoreListPosition(tree, position);
+  assert.equal(row.getBoundingClientRect().top, 260);
+  frames.shift()();
+  top -= 127;
+  frames.shift()();
+  assert.equal(row.getBoundingClientRect().top, 260, 'correct late row measurements');
+  listeners.get('wheel')();
+  tree.scrollTop += 80;
+  while (frames.length) frames.shift()();
+  assert.equal(row.getBoundingClientRect().top, 180, 'never undo manual scroll');
+  assert.equal(listeners.size, 0);
+  c.restoreListPosition(tree, position);
+  row.parentElement = null;
+  top += 100;
+  const saved = tree.scrollTop;
+  while (frames.length) frames.shift()();
+  assert.equal(tree.scrollTop, saved, 'ignore replaced rows');
+  assert.equal(listeners.size, 0);
+});
+
 test('mobile truncation measures every row before writing any button classes', () => {
   const c = app(), events = [], states = new Map();
   const displays = Array.from({length: 1800}, (_, i) => ({

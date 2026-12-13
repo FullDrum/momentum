@@ -818,7 +818,58 @@ function isOwner(n) { return !n.owner || n.owner === '' || n.owner === currentUs
 function canEdit(n) { return !n.readOnlyContext && (isOwner(n) || n.assignedTo === currentUser); }
 
 // ── Render ────────────────────────────────────────────────────────────────────
-function render(preserveScroll) {
+// Rebuilding a deferred list discards the measured heights above the viewport.
+// Keep a task at its visual offset instead of trusting the old pixel count.
+function captureListPosition(tree, preferredId) {
+  var bounds = tree.getBoundingClientRect();
+  var rows = tree.children;
+  var preferred = preferredId && document.getElementById('disp_' + preferredId);
+  var row = preferred && preferred.closest('.node-row');
+  if (!row) {
+    var lo = 0, hi = rows.length;
+    while (lo < hi) {
+      var mid = (lo + hi) >>> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= bounds.top) lo = mid + 1;
+      else hi = mid;
+    }
+    row = rows[lo];
+    if (row && !row.dataset.id) row = rows[lo + 1]; // date header
+  }
+  if (!row || !row.dataset.id) return null;
+  var rect = row.getBoundingClientRect();
+  if (rect.top >= bounds.bottom || rect.bottom <= bounds.top) return null;
+  return { id: row.dataset.id, offset: rect.top - bounds.top };
+}
+
+function restoreListPosition(tree, position) {
+  var display = document.getElementById('disp_' + position.id);
+  var row = display && display.closest('.node-row');
+  if (!row || row.parentElement !== tree) return;
+  function align() {
+    var delta = row.getBoundingClientRect().top - tree.getBoundingClientRect().top - position.offset;
+    if (Math.abs(delta) > 0.5) tree.scrollTop += delta;
+  }
+  // The first frame still uses estimates. Correct again after layout has
+  // measured nearby rows, unless the user starts another interaction.
+  var cancelled = false;
+  function cancel() { cancelled = true; }
+  var events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+  events.forEach(function(type) { document.addEventListener(type, cancel, true); });
+  var remaining = 4;
+  function settle() {
+    if (!cancelled && row.parentElement === tree && !focusId) {
+      align();
+      if (remaining-- > 0) {
+        requestAnimationFrame(settle);
+        return;
+      }
+    }
+    events.forEach(function(type) { document.removeEventListener(type, cancel, true); });
+  }
+  settle();
+}
+
+function render(preserveScroll, preferredId) {
   // In staging an empty task is a real ID-bearing record, not a disposable editor.
   if (window.MomentumStaging) nodes.forEach(function(n) {
     if (!n.isSection && n.retainEmpty !== true) { n.retainEmpty = true; scheduleSave(n); }
@@ -826,8 +877,10 @@ function render(preserveScroll) {
   if (window.MomentumConversations) window.MomentumConversations.beforeRender();
   var el = document.getElementById('treeEl');
   if (!el) return;
+  var savedScroll = preserveScroll ? el.scrollTop : 0;
+  var position = savedScroll && !focusId && activeTab === 'all' && el.classList.contains('defer-rows')
+    ? captureListPosition(el, preferredId) : null;
   stopMobileShowMore();
-  el.classList.remove('defer-rows');
   el.setAttribute('aria-busy', 'false');
   var todayOptions = document.getElementById('todayOptions');
   if (todayOptions) todayOptions.style.display = activeTab === 'today' ? 'flex' : 'none';
@@ -837,7 +890,6 @@ function render(preserveScroll) {
   if (watchedToggle) watchedToggle.checked = showWatchedToday;
   var watchedAllToggle = document.getElementById('showWatchedAllToggle');
   if (watchedAllToggle) watchedAllToggle.checked = showWatchedAll;
-  var savedScroll = preserveScroll ? el.scrollTop : 0;
 
   // If search is open with a query, show search results instead
   if (searchOpen && searchQuery) {
@@ -951,6 +1003,7 @@ function render(preserveScroll) {
     if (ms) ms.removeAttribute('media');
 
   }
+  if (position) restoreListPosition(el, position);
 }
 
 // ── Formatting helpers ────────────────────────────────────────────────────────
@@ -1136,7 +1189,7 @@ function attachEvents() {
       // Expanding a branch changes the view, not the task edit history.
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
-      render(true);
+      render(true, b.dataset.toggle);
     };
     b.onkeydown = e => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
@@ -1149,7 +1202,7 @@ function attachEvents() {
       e.stopPropagation();
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
-      render(true);
+      render(true, b.dataset.toggle);
     };
   });
   el.querySelectorAll('[data-showmore]').forEach(function(btn) {
@@ -3975,7 +4028,7 @@ function performDrop(srcIds, tgtId, mode) {
     }
   });
 
-  render();
+  render(activeTab === 'all');
   // Keep selection visible after move — user clears manually via × button
   updateSelectionStyles();
 }
@@ -3992,6 +4045,7 @@ function pushUndo() {
 }
 
 function restoreHistoryState(target) {
+  var keepListPosition = activeTab === 'all' && target.tab === 'all';
   bumpGeneration();
   queueState = MomentumCore.queueForRestore(queueState, nodes, target.nodes);
   nodes = target.nodes;
@@ -4006,7 +4060,7 @@ function restoreHistoryState(target) {
   if (target.zoomedId !== undefined) { zoomedId = target.zoomedId; updateZoomCrumb(); }
   saveCollapsed();
   if (!queueIsEmpty()) armFlush();
-  render();
+  render(keepListPosition);
 }
 
 function undo() {
