@@ -176,9 +176,12 @@
   /* Indent guide lines */
   .indent-guide { position: absolute; top: 0; bottom: 0; width: 1px; background: var(--border); pointer-events: none; }
   /* Mobile right-side toggle */
-  .mobile-toggle { display: none; flex-shrink: 0; align-self: center; font-size: 24px; color: var(--text3); padding: 8px 12px; cursor: pointer; user-select: none; }
   .is-mobile .toggle { display: none; }
-  .is-mobile .mobile-toggle { display: flex; align-items: center; }
+  /* One accessible control per parent in both date views and Projects. */
+  .is-mobile .toggle[data-toggle] {
+    display: flex; order: 1; align-self: center; margin: 0;
+    width: 40px; height: 44px; font-size: 16px; touch-action: manipulation;
+  }
   .is-mobile .zoom-dot { display: none; }
   .mobile-zoom-btn { display: none; font-size: 18px; color: var(--text3); padding: 4px 8px; cursor: pointer; user-select: none; flex-shrink: 0; align-self: center; }
   .is-mobile .mobile-zoom-btn { display: flex; align-items: center; }
@@ -353,3 +356,40 @@ body.is-mobile.keyboard-open .task-chat-log{max-height:56px}
 /* In mobile chat, the native Add control belongs in the toolbar, not over Send. */
 body.is-mobile.chat-open #mobileFab{position:static!important;inset:auto!important;flex-shrink:0!important;width:34px!important;height:36px!important;min-width:34px!important;min-height:36px!important;margin-right:6px!important;padding:0!important;font-size:24px!important;box-shadow:none!important}
 body.is-mobile.chat-open.keyboard-open #mobileFab{display:none!important}
+
+/* The add action occupies a dedicated slot in the navigation bar.
+   Chat already moves it to the toolbar and the keyboard has its own Add. */
+body.is-mobile:not(.keyboard-open) #mobileNav {
+  height: calc(68px + env(safe-area-inset-bottom, 0px)) !important;
+}
+body.is-mobile:not(.keyboard-open) #mobileNav .mobile-nav-inner {
+  height: 68px !important;
+}
+body.is-mobile:not(.keyboard-open):not(.chat-open) #mobileNav {
+  padding-right: 56px;
+}
+body.is-mobile:not(.keyboard-open):not(.chat-open) #mobileFab {
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px)) !important;
+  right: 6px !important; width: 44px !important; height: 44px !important;
+}
+body.is-mobile:not(.keyboard-open) #mobileNav .mobile-nav-btn {
+  font-size: clamp(10px, 2.9vw, 14px) !important; padding: 4px 1px !important;
+  gap: 4px !important;
+}
+body.is-mobile .node-input.editing { min-width: 0; overflow-y: auto; }
+body.is-mobile .node-row:has(.node-input.editing) .mobile-show-more { display: none !important; }
+body.is-mobile #kbBar.active .kb-btn { min-width: 0; padding-inline: 3px; }
+@media (max-height: 320px) {
+  body.is-mobile.keyboard-open #mobileNav { display: none !important; }
+}
+
+@media (max-width: 600px) {
+  /* Keep the project link usable without squeezing nested names to one letter. */
+  body.is-mobile .node-row { flex-wrap: wrap; }
+  body.is-mobile .node-row .breadcrumb {
+    order: 2; flex: 0 0 calc(100% - 32px); max-width: calc(100% - 32px);
+    margin: -3px 0 4px 32px; padding-block: 3px; font-size: 12px;
+  }
+  body.is-mobile .node-row:has(.node-input.editing) .breadcrumb { display: none; }
+}
+body.is-mobile.keyboard-open #kbBar.active .kb-btn { height: 40px; font-size: 18px; }

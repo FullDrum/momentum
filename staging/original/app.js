@@ -961,6 +961,7 @@ function restoreListPosition(tree, position) {
 }
 
 function render(preserveScroll, preferredId) {
+  cancelMobileGesture();
   // In staging an empty task is a real ID-bearing record, not a disposable editor.
   if (window.MomentumStaging) nodes.forEach(function(n) {
     if (!n.isSection && n.retainEmpty !== true) { n.retainEmpty = true; scheduleSave(n); }
@@ -1264,11 +1265,10 @@ function rowHTML(n, depth, flat = false, hasVisibleChildren = false) {
   ].filter(Boolean).join(' ');
   var selState = selectedIds.has(n.id) ? '●' : '○';
   var dragHandle = '<span class="drag-handle" data-drag="' + n.id + '" title="Drag">⠿</span><span class="sel-btn" data-sel="' + n.id + '" title="Select">' + selState + '</span>';
-  var mobileToggle = (!flat && ch.length) ? '<span class="mobile-toggle" data-toggle="' + n.id + '">' + (collapsed[n.id] ? '▶' : '▼') + '</span>' : '';
   var mobileZoom = !flat ? '<span class="mobile-zoom-btn" data-zoom="' + n.id + '" title="Zoom in">⊙</span>' : '';
   var voiceButton = conversationButtonHTML(n);
   var mobileMenu = canEdit(n) ? '<button class="mobile-menu-btn" data-mobilemenu="' + n.id + '">⋯</button>' : '';
-  return `<div class="${rowClass}" data-id="${n.id}" data-depth="${depth}" style="padding-left:${indentPx}px;">${guides}${dragHandle}${toggleEl}${markerEl}${inputEl}${meta}${voiceButton}${acts}${mobileMenu}${mobileZoom}${mobileToggle}</div>`;
+  return `<div class="${rowClass}" data-id="${n.id}" data-depth="${depth}" style="padding-left:${indentPx}px;">${guides}${dragHandle}${toggleEl}${markerEl}${inputEl}${meta}${voiceButton}${acts}${mobileMenu}${mobileZoom}</div>`;
 }
 
 function attachEvents(root) {
@@ -1279,20 +1279,24 @@ function attachEvents(root) {
       // Expanding a branch changes the view, not the task edit history.
       collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
       saveCollapsed();
-      if (!updateAllBranch(b)) render(true, b.dataset.toggle);
+      cancelMobileGesture();
+      if (updateAllBranch(b)) return;
+      // Projects and Today rebuild their rows. Anchor the replacement, even
+      // when the browser clamps scrollTop to the new, shorter scroll range.
+      var oldRow = isMobile && b.closest('.node-row');
+      var y = oldRow && oldRow.getBoundingClientRect().top;
+      render(true, b.dataset.toggle);
+      if (oldRow) {
+        var display = document.getElementById('disp_' + b.dataset.toggle);
+        var replacement = display && display.closest('.node-row');
+        var tree = document.getElementById('treeEl');
+        if (replacement && replacement.parentElement === tree) keepBranchOffset(tree, replacement, y);
+      }
     };
     b.onkeydown = e => {
       if (e.key !== 'Enter' && e.key !== ' ') return;
       e.preventDefault();
       b.click();
-    };
-  });
-  el.querySelectorAll('.mobile-toggle').forEach(function(b) {
-    b.onclick = function(e) {
-      e.stopPropagation();
-      collapsed[b.dataset.toggle] = !collapsed[b.dataset.toggle];
-      saveCollapsed();
-      render(true, b.dataset.toggle);
     };
   });
   el.querySelectorAll('[data-showmore]').forEach(function(btn) {
@@ -2816,6 +2820,7 @@ function updateSearchCount() {
 }
 
 function renderSearchResults() {
+  cancelMobileGesture();
   stopMobileShowMore();
   var searchTree = document.getElementById('treeEl');
   clearListTail(searchTree);
@@ -4199,7 +4204,6 @@ function redo() {
     '.node-input{font-size:17px!important;padding:9px 4px!important;line-height:1.6!important}' +
     '.node-row{min-height:44px!important;align-items:center!important}' +
     '.node-check{width:22px!important;height:22px!important;margin-top:0!important;margin-right:10px!important;flex-shrink:0!important;align-self:center!important}' +
-    '.mobile-toggle{display:flex!important;align-items:center!important;font-size:16px!important;padding:6px 10px!important;color:var(--text3)!important;align-self:center!important}' +
     '.mobile-zoom-btn{display:flex!important;align-items:center!important;font-size:16px!important;padding:6px 8px!important;color:var(--text3)!important;align-self:center!important}' +
     '.today-badge,.assignee-badge{font-size:13px!important;padding:3px 8px!important;align-self:center!important}' +
     '.section-icon{width:26px!important;height:26px!important;margin-right:8px!important;align-self:center!important}' + '.section-icon svg{width:26px!important;height:26px!important}' + '.mobile-nav{display:block!important;height:130px!important}' +
@@ -4319,7 +4323,15 @@ function updateMobileShowMore(treeEl) {
     }
   } else {
     // Batch reads before writes, including the fallback for older browsers.
-    measureMobileShowMore(treeEl.querySelectorAll('.node-display'), buttons);
+    var displays = treeEl.querySelectorAll('.node-display');
+    measureMobileShowMore(displays, buttons);
+    if (typeof window.ResizeObserver === 'function') {
+      var resize = new window.ResizeObserver(function() {
+        if (mobileShowMoreResizeObserver === resize) measureMobileShowMore(displays, buttons);
+      });
+      mobileShowMoreResizeObserver = resize;
+      resize.observe(treeEl);
+    }
   }
 }
 
@@ -4405,11 +4417,6 @@ function applyMobileStyles() {
         el.style.width = '22px'; el.style.height = '22px';
         el.style.marginTop = '0'; el.style.marginRight = '10px';
         el.style.flexShrink = '0'; el.style.alignSelf = 'center';
-      });
-      treeEl.querySelectorAll('.mobile-toggle').forEach(function(el) {
-        el.style.display = 'flex'; el.style.alignItems = 'center';
-        el.style.fontSize = '16px'; el.style.padding = '6px 10px';
-        el.style.alignSelf = 'center';
       });
       treeEl.querySelectorAll('.mobile-zoom-btn').forEach(function(el) {
         el.style.display = 'flex'; el.style.alignItems = 'center';
@@ -4511,6 +4518,9 @@ function checkMobile() {
 }
 
 // Run after DOM is ready
+// A rebuild can detach the original touch target, so touchend may never
+// reach the list. Cancel before replacing any row, even during a long press.
+var cancelMobileGesture = function() {};
 function attachMobileSwipe() {
   if (!isMobile) return;
   var treeEl = document.getElementById('treeEl');
@@ -4572,23 +4582,52 @@ function attachMobileSwipe() {
     dragIds = [];
   }
 
+  var scrollFrame = null, pointerX, pointerY, lastFrame = null;
+  function stopEdgeScroll() {
+    if (scrollFrame !== null) window.cancelAnimationFrame(scrollFrame);
+    scrollFrame = null;
+    lastFrame = null;
+  }
+  function edgeSpeed(bounds, y) {
+    var zone = Math.min(90, bounds.height / 3);
+    if (!zone) return 0;
+    var past = y - Math.max(bounds.top + zone, Math.min(bounds.bottom - zone, y));
+    return 840 * Math.max(-1, Math.min(1, past / zone));
+  }
+  function scrollAtEdge(now) {
+    scrollFrame = null;
+    if (phase !== 'drag' || !activeRow || !treeEl.contains(activeRow)) {
+      cancelMobileGesture();
+      return;
+    }
+    var speed = edgeSpeed(treeEl.getBoundingClientRect(), pointerY);
+    if (!speed) return;
+    var before = treeEl.scrollTop;
+    var elapsed = lastFrame === null ? 16 : Math.min(40, now - lastFrame);
+    lastFrame = now;
+    treeEl.scrollTop += Math.sign(speed) * Math.max(1, Math.abs(speed) * elapsed / 1000);
+    updateDrop(pointerX, pointerY);
+    if (treeEl.scrollTop !== before) scrollFrame = requestAnimationFrame(scrollAtEdge);
+    else stopEdgeScroll();
+  }
+  function moveDrag(x, y) {
+    pointerX = x;
+    pointerY = y;
+    updateDrop(x, y);
+    if (!edgeSpeed(treeEl.getBoundingClientRect(), y)) stopEdgeScroll();
+    else if (scrollFrame === null) scrollFrame = requestAnimationFrame(scrollAtEdge);
+  }
+
   function updateDrop(cx, cy) {
     if (dragGhostEl) {
       dragGhostEl.style.left = (cx + 20) + 'px';
       dragGhostEl.style.top  = (cy - 30) + 'px';
     }
-    // Auto-scroll
-    var tr = treeEl.getBoundingClientRect();
-    var ZONE = 90;
-    if (cy > tr.bottom - ZONE) treeEl.scrollTop += Math.ceil(14 * Math.min(1, (cy - (tr.bottom - ZONE)) / ZONE));
-    else if (cy < tr.top + ZONE) treeEl.scrollTop -= Math.ceil(14 * Math.min(1, ((tr.top + ZONE) - cy) / ZONE));
-    // Drop target
-    if (dragGhostEl) dragGhostEl.style.display = 'none';
+    // The ghost has pointer-events:none. Hit-test after each scroll step.
     var el = document.elementFromPoint(cx, cy);
-    if (dragGhostEl) dragGhostEl.style.display = '';
     var tRow = el ? el.closest('.node-row') : null;
-    clearDropStyles();
-    if (tRow && !selectedIds.has(tRow.dataset.id)) {
+    if (dropRow) dropRow.classList.remove('drop-' + dropMode);
+    if (tRow && treeEl.contains(tRow) && !selectedIds.has(tRow.dataset.id)) {
       dropRow = tRow;
       var rect = tRow.getBoundingClientRect();
       var relY = cy - rect.top;
@@ -4607,7 +4646,7 @@ function attachMobileSwipe() {
     var t = e.touches[0];
     startX = t.clientX; startY = t.clientY;
     // Don't intercept actual buttons and controls
-    if (e.target.closest('button,.toggle,.mobile-toggle,[data-showmore],.kb-bar,input[type=checkbox]')) return;
+    if (e.target.closest('button,.toggle,[data-showmore],.kb-bar,input[type=checkbox]')) return;
     activeRow = e.target.closest('.node-row');
     if (!activeRow) return;
 
@@ -4656,7 +4695,7 @@ function attachMobileSwipe() {
 
     if (phase === 'drag') {
       e.preventDefault();
-      updateDrop(t.clientX, t.clientY);
+      moveDrag(t.clientX, t.clientY);
       return;
     }
 
@@ -4705,6 +4744,7 @@ function attachMobileSwipe() {
 
   // ── TOUCHEND ───────────────────────────────────────────────────────────────
   function cleanupDrag() {
+    stopEdgeScroll();
     destroyGhost();
     dragIds = [];
     dropRow = null; dropMode = null;
@@ -4725,6 +4765,8 @@ function attachMobileSwipe() {
 
     if (endPhase === 'drag') {
       var idsToMove = dragIds.length ? dragIds : [...selectedIds];
+      // Ignore a stale target if layout changed since the last frame.
+      if (t && dropRow) updateDrop(t.clientX, t.clientY);
       var dropTarget = dropRow, dropModeSnap = dropMode;
       cleanupDrag();
       if (dropTarget && dropModeSnap) {
@@ -4766,22 +4808,20 @@ function attachMobileSwipe() {
   }, { passive: false });
 
   // touchcancel — system interrupted (notification, call, etc) — always clean up
-  treeEl.addEventListener('touchcancel', function() {
+  cancelMobileGesture = function() {
     cancelTimer();
-    cleanupDrag();
-    if (activeRow) { activeRow.style.transform = ''; }
+    if (phase === 'drag' || dragGhostEl || scrollFrame !== null) cleanupDrag();
+    if (activeRow && phase === 'swipe') activeRow.style.transform = '';
     phase = 'idle';
     activeRow = null;
+  };
+  treeEl.addEventListener('touchcancel', cancelMobileGesture);
+  window.addEventListener('blur', cancelMobileGesture);
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) cancelMobileGesture();
   });
-
-  // Also clean up if multiple touches start
   document.addEventListener('touchstart', function(e) {
-    if (e.touches.length > 1 && phase === 'drag') {
-      cancelTimer();
-      cleanupDrag();
-      phase = 'idle';
-      activeRow = null;
-    }
+    if (e.touches.length > 1) cancelMobileGesture();
   }, { passive: true });
 
   // Tap outside tree clears selection

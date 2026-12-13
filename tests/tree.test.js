@@ -803,3 +803,110 @@ test('Backspace on an empty conversation task does not silently delete it', () =
   const c=app();c.activeTab='today';c.focusId='blank';c.nodes=[Object.assign(node('blank','',null,'2026-09-19 10:00:00'),{retainEmpty:true,hasConversation:true})];
   c.handleKey({key:'Backspace',preventDefault(){}},{dataset:{id:'blank'},value:''});assert.equal(c.nodes.length,1);
 });
+
+test('mobile date views share a single accessible disclosure and never expose cross-date children', () => {
+  const c = app();
+  c.isMobile = true;
+  c.nodes = [node('p','Parent',null,c.TODAY), node('c','Child','p',c.TODAY), node('f','Tomorrow','c','2026-09-20')];
+  for (const tab of ['today','all']) {
+    c.activeTab = tab;
+    c.collapsed = {};
+    const list = c.visibleList();
+    const html = list.map(t => c.rowHTML(t.node,t.depth,t.flat,t.hasVisibleChildren)).join('');
+    assert.equal((html.match(/data-toggle=/g)||[]).length,1);
+    assert.match(html, /data-toggle="p"[^>]*aria-expanded="true"/);
+    c.collapsed.p = true;
+    assert.deepEqual(Array.from(c.visibleList(), t=>t.node.id),tab==='today'?['p']:['p','f']);
+  }
+});
+
+test('Projects and Today anchor the replacement parent after mobile collapse', () => {
+  for (const tab of ['tree','today']) {
+    const c = app();
+    c.activeTab = tab;
+    c.isMobile = true;
+    const tree = {querySelectorAll: s=>s==='[data-toggle]'?[button]:[]};
+    const row = {parentElement:tree};
+    const button = {dataset:{toggle:'p'},closest:()=>({getBoundingClientRect:()=>({top:562})})};
+    c.document.getElementById = id=>id==='treeEl'?tree:id==='disp_p'?{closest:()=>row}:null;
+    let anchored;
+    c.keepBranchOffset = (...args)=>{anchored=args};
+    c._origAttachEvents();
+    button.onclick({stopPropagation(){}});
+    assert.deepEqual(anchored,[tree,row,562]);
+  }
+});
+
+test('short mobile lists remeasure text after rotation and ignore superseded callbacks', () => {
+  const c=app();
+  let resize,needed,closed=false;
+  c.window.ResizeObserver=class {constructor(fn){resize=fn} observe(){} disconnect(){closed=true}};
+  const button={dataset:{showmore:'t'},classList:{toggle(k,v){needed=v}}};
+  const el={dataset:{disp:'t'},clientHeight:100,scrollHeight:126,classList:{contains:()=>false}};
+  c.updateMobileShowMore({querySelectorAll:s=>s==='[data-showmore]'?[button]:[el]});
+  assert.equal(needed,true);
+  el.scrollHeight=72;
+  resize();
+  assert.equal(needed,false);
+  c.stopMobileShowMore();
+  el.scrollHeight=126;
+  resize();
+  assert.equal(closed,true);
+  assert.equal(needed,false);
+});
+
+test('editor reflows on VisualViewport resize, stays above accessory bar and follows the end caret',()=>{
+  const handlers={},frames=[];
+  const input={matches:()=>true,closest:()=>null,classList:{contains:k=>k==='node-input'},
+    style:{},scrollHeight:290,selectionEnd:4,value:'long',scrollTop:0,
+    getBoundingClientRect(){return {top:390,bottom:390+parseFloat(this.style.height)}}};
+  const tree={contains:()=>true,scrollTop:0,getBoundingClientRect:()=>({top:95,bottom:315,height:220})};
+  const doc={activeElement:input,body:{classList:{contains:()=>true,toggle(){}}},documentElement:{style:{setProperty(){}}},
+    getElementById:id=>id==='app'?{}:id==='treeEl'?tree:null,querySelector:()=>null,addEventListener(){}};
+  const window={innerHeight:844,addEventListener(){},visualViewport:{height:500,offsetTop:0,addEventListener(k,fn){handlers[k]=fn}}};
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../mobile-viewport.js'),'utf8'),
+    {window,document:doc,requestAnimationFrame:fn=>frames.push(fn)});
+  handlers.resize();frames.shift()();
+  assert.equal(input.style.height,'202px');
+  assert.equal(input.scrollTop,290);
+  assert.equal(tree.scrollTop,287);
+  input.scrollHeight=127;
+  handlers.resize();frames.shift()();
+  assert.equal(input.style.height,'127px');
+});
+
+for (const dir of [1,-1]) test('stationary touch autoscroll '+dir+' retargets, stops and cancels safely',()=>{
+  const c=app(), handlers={},frames=new Map(),marks=new Set();
+  let timer,seq=0,removed=false,drops=0,hits=0;
+  const cls={add:k=>marks.add(k),remove:k=>marks.delete(k)};
+  const row={dataset:{id:'p'},classList:cls,style:{}};
+  const dest={dataset:{id:'q'},getBoundingClientRect:()=>({height:40,top:0}),classList:cls};
+  const tree={scrollTop:500,getBoundingClientRect:()=>({top:0,bottom:500,height:500}),
+    querySelector:()=>row,querySelectorAll:()=>[row],contains:()=>true,
+    addEventListener:(k,fn)=>{handlers[k]=fn}};
+  c.document.getElementById=id=>id==='treeEl'?tree:null;
+  c.document.elementFromPoint=()=>({closest(){hits++;return dest}});
+  c.document.createElement=()=>({style:{},remove(){removed=true}});
+  c.requestAnimationFrame=fn=>{frames.set(++seq,fn);return seq};
+  c.window.cancelAnimationFrame=id=>frames.delete(id);
+  c.setTimeout=fn=>{timer=fn};c.performDrop=()=>drops++;
+  c.isMobile=c.selectionMode=true;
+  c.selectedIds=new Set(['p']);
+  c.nodes=[node('p','Parent',null,c.TODAY)];
+  c.attachMobileSwipe();
+  const event=y=>({target:{closest:s=>s==='.node-row'?row:null},touches:[{clientX:50,clientY:y}],preventDefault(){}});
+  const edge=()=>handlers.touchmove(event(dir>0?490:10));
+  function step(t){const [key,fn]=frames.entries().next().value;frames.delete(key);fn(t)}
+  handlers.touchstart(event(200));timer();edge();edge();
+  assert.equal(frames.size,1);
+  step(100);step(116);step(132);
+  assert.ok((tree.scrollTop-500)*dir>24);
+  assert.ok(hits>=5);
+  handlers.touchmove(event(250));assert.equal(frames.size,0);
+  edge();
+  if(dir>0)c.cancelMobileGesture();else handlers.touchcancel();
+  assert.equal(frames.size,0);
+  assert.equal(removed,true);
+  assert.equal(marks.has('dragging'),false);
+  assert.equal(drops,0);
+});
