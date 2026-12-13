@@ -1,10 +1,11 @@
-const CACHE_NAME = 'momentum-v36';
+const CACHE_NAME = 'momentum-v38';
 const APP_ASSETS = [
   './',
   './index.html',
   './styles.css',
   './core.js',
   './app.js',
+  './mobile-viewport.js',
   './manifest.json',
   './icon-192.png',
   './icon-512.png'
